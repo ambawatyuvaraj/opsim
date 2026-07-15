@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recsys-canary
+  namespace: default
+  labels: { app: recsys-canary }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: recsys, track: canary }
+  template:
+    metadata:
+      labels: { app: recsys, track: canary }
+    spec:
+      containers:
+        - name: recsys-canary
+          image: nginx:1.27-alpine
+          command: ["sh", "-c", "echo canary build segfault simulation >&2; exit 139"]
+          ports: [{ containerPort: 80 }]
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }

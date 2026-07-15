@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "048-scaled-to-zero"
+  title: "Shopfront 502s — the dependency everyone forgot"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "During the cost sprint someone scaled 'an unused service' to zero. It was not unused."
+  tags: ["kubernetes", "dependency"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4987"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Shopfront 502 on all product pages — pricing dependency has zero replicas"
+    labels: ["kubernetes", "dependency", "scale", "production-issue"]
+    body: |
+      Issue: Every product page 502s. Shopfront itself is healthy. Last week's cost-reduction sprint scaled several 'unused' services to zero replicas.
+
+      Environment: Acme Retail primary cluster, namespace default; shopfront → pricing call path.
+
+      Steps to Reproduce / Logs:
+      1. curl the shopfront service — 502.
+      2. kubectl get deploy — read the READY column for every service on the call path.
+      3. One dependency shows 0/0. Zero desired is not an outage k8s will fix for you.
+
+      Expected Behavior: pricing restored to its documented baseline (2 replicas), shopfront serving 200 end to end.
+
+      Immediate Remediation Required: Scale the dependency back, verify end to end, commit the correct replica count, and flag the cost-sprint list for review.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "shopfront"
+      path: "repo/shopfront"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-pricing.yaml"
+    - "manifests/10-shopfront.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-pricing-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2048
+
+sim:
+  controllers: []
+  faults:
+    - key: "048-scaled-to-zero-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "048-scaled-to-zero-incident"
+    severity: "P1"
+    symptom_probes: ["shopfront-http-200", "pricing-ready"]
+    root_cause_probes: ["shopfront-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "shopfront-http-200"
+      kind: "http"
+      params:
+        url: "http://shopfront.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "pricing-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "pricing"
+        namespace: "default"
+        assert: "status.readyReplicas >= 1"
+        retries: 3
+        timeout_s: 8
+    - id: "shopfront-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "shopfront"
+        file: "k8s/pricing.yaml"
+        must_match: "replicas: 2"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Shopfront is fine. What does it call?"
+  - "kubectl get deploy: READY 0/0 is a decision, not a failure — someone made it."
+  - "Restore the baseline IN THE REPO; live-only scaling will be 'cost-optimized' again next sprint."

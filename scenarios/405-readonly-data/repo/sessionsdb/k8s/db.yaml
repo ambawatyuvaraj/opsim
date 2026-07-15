@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sessionsdb
+  namespace: default
+  labels: { app: sessionsdb }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: sessionsdb }
+  template:
+    metadata:
+      labels: { app: sessionsdb }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_PASSWORD, value: "acme-db-local" }
+            - { name: POSTGRES_DB, value: "sessions" }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data, readOnly: true }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+      volumes:
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sessionsdb
+  namespace: default
+  labels: { app: sessionsdb }
+spec:
+  selector: { app: sessionsdb }
+  ports:
+    - { name: http, port: 5432, targetPort: 5432, protocol: TCP }
+  type: ClusterIP

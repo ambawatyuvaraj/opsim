@@ -1,0 +1,7 @@
+# IaC story: the work happens in Terraform against the session's real
+# cloud sandbox, not in this cluster.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: acme-platform
+  labels: { app.kubernetes.io/part-of: opsim }

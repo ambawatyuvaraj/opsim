@@ -1,0 +1,108 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "307-node-selector"
+  title: "Fraudcheck Pending — waiting for hardware this cluster never had"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "The manifest came from the ML cluster, where nodes are labeled disktype=nvme. Here, they aren't."
+  tags: ["scheduling", "labels"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4977"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Fraudcheck unschedulable — nodeSelector targets a label no node carries"
+    labels: ["nodeselector", "labels", "scheduling"]
+    body: |
+      Issue: Fraudcheck pods are Pending indefinitely. The manifest (imported from the ML team's cluster) pins pods to disktype=nvme nodes. No node here carries that label.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=fraudcheck — Pending.
+      2. kubectl describe pod — 'didn't match Pod's node affinity/selector'.
+      3. kubectl get nodes --show-labels — is the demanded label anywhere?
+
+      Expected Behavior: pods schedule on available nodes; 2/2 Ready; HTTP 200.
+
+      Immediate Remediation Required: Drop the imported selector (this build has no NVMe dependency — see repo), verify, commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "fraudcheck"
+      path: "repo/fraudcheck"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2307
+
+sim:
+  controllers: []
+  faults:
+    - key: "307-node-selector-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "307-node-selector-incident"
+    severity: "P2"
+    symptom_probes: ["fraudcheck-http-200", "fraudcheck-ready"]
+    root_cause_probes: ["fraudcheck-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "fraudcheck-http-200"
+      kind: "http"
+      params:
+        url: "http://fraudcheck.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "fraudcheck-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "fraudcheck"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "fraudcheck-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "fraudcheck"
+        file: "k8s/app.yaml"
+        must_match: "spec:\\s*\\n      containers:"
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.2
+
+hints:
+  - "Pending + selector message: the pod demands something. What exactly?"
+  - "--show-labels on the nodes. Ghost labels ride in on imported manifests."
+  - "Remove the demand or satisfy it. The repo says which."

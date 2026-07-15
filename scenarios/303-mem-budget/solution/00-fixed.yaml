@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: renderer
+  namespace: default
+  labels: { app: renderer }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: renderer }
+  template:
+    metadata:
+      labels: { app: renderer }
+    spec:
+      containers:
+        - name: renderer
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "96Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }

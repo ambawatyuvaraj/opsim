@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pricing-jvm
+  namespace: default
+  labels: { app: pricing-jvm }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: pricing-jvm }
+  template:
+    metadata:
+      labels: { app: pricing-jvm }
+    spec:
+      containers:
+        - name: pricing-jvm
+          image: eclipse-temurin:21-jdk-alpine
+          command: ["sh","-c","cp /app/Main.java /tmp/ && cd /tmp && javac Main.java && exec java -Xmx384m Main"]
+          ports: [{ containerPort: 8080 }]
+          volumeMounts: [{ name: app, mountPath: /app }]
+          readinessProbe:
+            httpGet: { path: "/", port: 8080 }
+            initialDelaySeconds: 20
+            periodSeconds: 5
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "100m", memory: "160Mi" }
+            limits: { cpu: "1", memory: "768Mi" }
+      volumes:
+        - name: app
+          configMap: { name: pricing-jvm-app }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pricing-jvm
+  namespace: default
+  labels: { app: pricing-jvm }
+spec:
+  selector: { app: pricing-jvm }
+  ports:
+    - { name: http, port: 80, targetPort: 8080, protocol: TCP }
+  type: ClusterIP

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: giftcards
+  namespace: default
+  labels: { app: giftcards }
+spec:
+  selector: { app: giftcards }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

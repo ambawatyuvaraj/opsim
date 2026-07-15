@@ -1,0 +1,99 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "202-permissions"
+  title: "acme-web crashes: permission denied on its data directory"
+  level: junior
+  roles: ["devops", "sre", "sysadmin"]
+  estimated_minutes: 25
+  summary: "A classic: the service runs as an unprivileged user but its data dir is root-owned. Fix ownership, not the service user."
+  tags: ["linux", "permissions"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-6014"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "acme-web fails to write /var/lib/acme — directory owned by root, service runs as acme"
+    labels: ["linux", "permissions", "ownership", "systemd"]
+    body: |
+      Issue: acme-web starts but immediately errors writing to /var/lib/acme (Permission denied) and the health endpoint fails. The service runs as user 'acme'; the data directory is owned by root:root after a bad rsync.
+
+      Environment: acme-host (Debian 12); service runs as user acme; data dir /var/lib/acme.
+
+      Steps to Reproduce / Logs:
+      1. systemctl status acme-web / journalctl -u acme-web — Permission denied on /var/lib/acme.
+      2. ls -ld /var/lib/acme — who owns it? (root). What user does the unit run as? (systemctl cat acme-web → User=acme).
+      3. Fix the OWNERSHIP to match the service user; do not run the service as root.
+
+      Expected Behavior: the data dir is owned by acme, the service is active and serving 200, and it did not resort to running as root.
+
+      Immediate Remediation Required: chown the data directory to the service user, restart, verify.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  host: true
+  host_setup: "setup.sh"
+  observability: []
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 6202
+
+sim:
+  controllers: []
+  faults:
+    - key: "202-permissions-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "202-permissions-incident"
+    severity: "P2"
+    symptom_probes: ["perm-http"]
+    root_cause_probes: ["perm-owner"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "perm-http"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "curl -fsS --max-time 3 http://127.0.0.1:8080/ | grep -q ok"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "perm-owner"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "stat -c '%U' /var/lib/acme | grep -q '^acme$'"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "not-root"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "systemctl show -p User acme-web | grep -q 'User=acme'"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.4
+
+hints:
+  - "Reproduce the failure first, then read the system's own logs (journalctl / syslog) — they name the cause."
+  - "Fix the root cause, not just the symptom, and make it survive a restart."
+  - "Verify the fix the way the ticket asks (service active AND the check passes)."

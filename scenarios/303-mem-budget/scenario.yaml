@@ -1,0 +1,107 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "303-mem-budget"
+  title: "Renderer scaled to 4, running at 2 — the memory budget says no"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "4 replicas × 128Mi requested against a 256Mi budget. Two pods will never exist. Do the arithmetic, then the engineering."
+  tags: ["capacity", "right-sizing"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4952"
+    priority: "P2"
+    issue_type: "Task"
+    title: "Fit renderer inside the namespace memory budget without losing capacity"
+    labels: ["resourcequota", "memory", "right-sizing"]
+    body: |
+      Objective: Make renderer fully scheduled within the namespace's 256Mi request budget, keeping at least 2 serving replicas.
+
+      Context: The memory budget (requests.memory: 256Mi) is a hard org decision — finance-backed, not negotiable this quarter. Renderer requests 128Mi per pod and wants 4 pods. Observed usage per pod is ~60Mi.
+
+      Technical Requirements:
+      - Confirm the failure: 2 of 4 pods unschedulable (quota exhausted) — describe the ReplicaSet.
+      - Right-size per-pod requests to observed usage (~60-96Mi) and/or adjust replica count.
+      - End state: ALL desired replicas Ready inside the budget; service serving 200.
+      - Commit the sized workload. Include your arithmetic in the commit message.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "renderer"
+      path: "repo/renderer"
+  apply:
+    - "manifests/00-quota.yaml"
+    - "manifests/10-app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2303
+
+sim:
+  controllers: []
+  faults:
+    - key: "303-mem-budget-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "303-mem-budget-incident"
+    severity: "P2"
+    symptom_probes: ["renderer-http-200", "renderer-ready"]
+    root_cause_probes: ["renderer-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "renderer-http-200"
+      kind: "http"
+      params:
+        url: "http://renderer.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "renderer-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "renderer"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "renderer-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "renderer"
+        file: "k8s/app.yaml"
+        must_match: "memory: \"96Mi\""
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "requests × replicas ≤ budget. Which side of that inequality do you control?"
+  - "Requests should track OBSERVED usage plus headroom — not hopes."
+  - "readyReplicas == spec.replicas is the bar; pick spec honestly."

@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: profilesdb
+  namespace: default
+  labels: { app: profilesdb }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: profilesdb }
+  template:
+    metadata:
+      labels: { app: profilesdb }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_PASSWORD, value: "acme-db-local" }
+            - { name: POSTGRES_DB, value: "app" }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+      volumes:
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: profilesdb
+  namespace: default
+  labels: { app: profilesdb }
+spec:
+  selector: { app: profilesdb }
+  ports:
+    - { name: http, port: 5432, targetPort: 5432, protocol: TCP }
+  type: ClusterIP

@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "053-sns-fanout"
+  title: "Wire the shipment-updates fanout (SNS → SQS)"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "Publish once, deliver everywhere: a real topic, a real queue, a real subscription between them."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-412"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-412: Provision shipment-updates SNS topic with SQS subscription for the tracking consumer"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want the shipment-updates topic fanning out to the tracking team's queue,
+      So that producers publish once and new consumers subscribe without producer changes.
+
+      Workspace: the `fanout-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Topic `acme-shipment-updates` exists.
+      - Queue `acme-tracking-inbox` exists and is SUBSCRIBED to the topic (protocol sqs).
+      - raw_message_delivery enabled on the subscription.
+      - Module pushed (outputs: topic arn, queue url).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "fanout-infra"
+      path: "repo/fanout-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3053
+
+sim:
+  controllers: []
+  faults:
+    - key: "053-sns-fanout-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "053-sns-fanout-incident"
+    severity: "P2"
+    symptom_probes: ["topic-exists", "subscription-wired"]
+    root_cause_probes: ["fanout-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "topic-exists"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws sns list-topics --output text | grep -q acme-shipment-updates"
+        timeout_s: 20
+        retries: 2
+    - id: "subscription-wired"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws sns list-subscriptions-by-topic --topic-arn $(aws sns list-topics --query 'Topics[?contains(TopicArn, `acme-shipment-updates`)].TopicArn' --output text) --output json | grep -q tracking-inbox"
+        timeout_s: 20
+        retries: 2
+    - id: "fanout-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "fanout-infra"
+        file: "main.tf"
+        must_match: "aws_sns_topic_subscription"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Three resources: topic, queue, subscription. The subscription glues ARNs together."
+  - "protocol is sqs and the ENDPOINT is the queue ARN, not URL."
+  - "list-subscriptions-by-topic proves the wiring."

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: compare-exp-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / { return 500 'experiment: not implemented'; }
+    }

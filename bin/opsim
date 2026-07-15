@@ -1,0 +1,145 @@
+#!/usr/bin/env sh
+# opsim launcher — install-and-go on any Linux machine (MASTER_SPEC ADR-011).
+# The simulator sets up everything itself (Docker Compose + on-demand Kind
+# clusters); the console opens in your local browser; incidents can equally be
+# worked from THIS machine's shell:  `opsim shell`  /  `opsim kubeconfig`.
+set -eu
+
+# Resolve the repo root: installed symlink or in-tree bin/opsim.
+SELF=$(readlink -f "$0")
+ROOT=$(dirname "$(dirname "$SELF")")
+cd "$ROOT"
+
+UI_URL="http://127.0.0.1:5173"
+API_URL="http://127.0.0.1:8081"
+
+say()  { printf '\033[1m[opsim]\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31m[opsim]\033[0m %s\n' "$*" >&2; exit 1; }
+
+need_docker() {
+  command -v docker >/dev/null 2>&1 || die "docker is required. Install Docker Engine first: https://docs.docker.com/engine/install/"
+  docker info >/dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running? is your user in the docker group?)"
+  docker compose version >/dev/null 2>&1 || die "docker compose v2 is required"
+}
+
+open_browser() {
+  if command -v xdg-open >/dev/null 2>&1; then xdg-open "$UI_URL" >/dev/null 2>&1 || true
+  elif command -v open >/dev/null 2>&1; then open "$UI_URL" || true
+  else say "open $UI_URL in your browser"; fi
+}
+
+# Build the standalone control-panel binary once (cached at $ROOT/.opsimctl).
+# Host Go if present, else a throwaway golang container (Docker is required).
+ensure_panel_binary() {
+  [ -x "$ROOT/.opsimctl" ] && return 0
+  if command -v go >/dev/null 2>&1; then
+    (cd "$ROOT/backend" && go build -o "$ROOT/.opsimctl" ./cmd/opsimctl)
+  else
+    docker run --rm -v "$ROOT:/src" -w /src/backend golang:1.25 go build -o /src/.opsimctl ./cmd/opsimctl
+  fi
+}
+
+panel_running() { curl -fsS http://127.0.0.1:8090/status >/dev/null 2>&1; }
+
+newest_jump() {
+  docker ps --filter name=opsim-jump- --format '{{.Names}}' | head -1
+}
+
+newest_cluster() {
+  docker ps --filter name=-control-plane --format '{{.Names}}' | grep '^opsim-' | head -1 | sed 's/-control-plane$//'
+}
+
+cmd=${1:-help}
+case "$cmd" in
+  up)
+    need_docker
+    say "building images (first run downloads base images — a few minutes)…"
+    docker compose --profile images build
+    docker compose up --build -d
+    say "waiting for services to become healthy…"
+    for i in $(seq 1 60); do
+      unhealthy=$(docker compose ps --format '{{.Service}} {{.Health}}' | grep -cv healthy || true)
+      [ "$unhealthy" -eq 0 ] && break
+      sleep 2
+    done
+    docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+    # Auto-start the platform control panel in the background so the console's
+    # "Open platform control" button always works. It lives OUTSIDE compose, so
+    # it survives `opsim down` and can bring the stack back up.
+    if panel_running; then
+      say "platform control panel already up: http://127.0.0.1:8090"
+    elif ensure_panel_binary; then
+      nohup "$ROOT/.opsimctl" -dir "$ROOT" >/tmp/opsimctl.log 2>&1 &
+      say "platform control panel: http://127.0.0.1:8090 (start/stop the whole stack)"
+    else
+      say "note: control panel not started (need Go or Docker to build it) — run 'opsim panel' later"
+    fi
+    say "console: $UI_URL   (api: $API_URL)"
+    open_browser
+    ;;
+  down)
+    need_docker
+    docker compose down
+    say "platform stopped. Scenario clusters, if any, keep running; end sessions from the UI first or remove them with: kind delete clusters --all"
+    ;;
+  status)
+    need_docker
+    docker compose ps --format 'table {{.Service}}\t{{.Status}}'
+    curl -fsS "$API_URL/api/health" 2>/dev/null && echo || say "api not reachable"
+    ;;
+  shell)
+    # A REAL shell in the active session's jump box — work the incident from
+    # this machine's terminal; scoring reads real cluster state either way.
+    need_docker
+    jump=${2:-$(newest_jump)}
+    [ -n "$jump" ] || die "no active session (start one in the console: $UI_URL)"
+    say "attaching to $jump (real kubectl/helm/git against the scenario cluster)"
+    exec docker exec -it "$jump" /bin/bash -l
+    ;;
+  kubeconfig)
+    # Export a host-usable kubeconfig for the active scenario cluster so you
+    # can use YOUR OWN kubectl/k9s/lens from this machine.
+    need_docker
+    cluster=${2:-$(newest_cluster)}
+    [ -n "$cluster" ] || die "no scenario cluster running"
+    port=$(docker port "${cluster}-control-plane" 6443/tcp | head -1 | awk -F: '{print $NF}')
+    [ -n "$port" ] || die "cannot find the published API port for $cluster"
+    out="$HOME/.kube/opsim-$cluster.yaml"
+    mkdir -p "$HOME/.kube"
+    docker exec "${cluster}-control-plane" cat /etc/kubernetes/admin.conf \
+      | sed "s|https://.*:6443|https://127.0.0.1:$port|" > "$out"
+    say "written: $out"
+    say "use it:   export KUBECONFIG=$out && kubectl get pods -A"
+    ;;
+  panel)
+    # Standalone control panel to START/STOP the whole platform from a browser.
+    # Runs OUTSIDE the compose stack (a UI served by the stack can't stop it).
+    # `opsim up` already starts this; run it directly if you started the stack
+    # another way (make dev / docker compose up).
+    need_docker
+    if panel_running; then say "control panel already running: http://127.0.0.1:8090"; exit 0; fi
+    ensure_panel_binary || die "panel build failed (needs Go or Docker)"
+    say "control panel: http://127.0.0.1:8090   (Ctrl-C to stop)"
+    ( sleep 1; UI_URL="http://127.0.0.1:8090"; open_browser ) &
+    exec "$ROOT/.opsimctl" -dir "$ROOT"
+    ;;
+  logs)
+    need_docker
+    docker compose logs -f api
+    ;;
+  help|*)
+    cat <<'EOF'
+opsim — a DevOps flight simulator that runs entirely on this machine.
+
+  opsim up            build + start the platform, open the console in your browser
+  opsim down          stop the platform services
+  opsim panel         browser control panel to start/stop the whole platform (127.0.0.1:8090)
+  opsim status        service health
+  opsim shell [name]  real shell into the active session's jump box (work from your terminal)
+  opsim kubeconfig    export a host kubeconfig for the scenario cluster (use your own kubectl)
+  opsim logs          follow api logs
+
+Everything runs locally: no cloud account, no API keys. Requires Docker.
+EOF
+    ;;
+esac

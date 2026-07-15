@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inventory-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 80;
+      set $expected "tok-2025-q4-current";
+      location / {
+        if ($http_x_internal_token != $expected) { return 403; }
+        return 200 'inventory ok';
+      }
+      location /healthz { return 200 'ok'; }
+    }

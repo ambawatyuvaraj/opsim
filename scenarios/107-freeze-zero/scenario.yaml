@@ -1,0 +1,104 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "107-freeze-zero"
+  title: "Wishlist never came back after the release freeze"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 15
+  summary: "The freeze ended two days ago. One service missed the memo."
+  tags: ["release", "scale"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4928"
+    priority: "P2"
+    issue_type: "Task"
+    title: "Restore wishlist service after freeze — replicas pinned to zero"
+    labels: ["release", "scale", "freeze"]
+    body: |
+      Objective: Restore the wishlist service to its production baseline after the release-freeze scale-down.
+
+      Context: During the payment-provider migration freeze, several tier-3 services were scaled to zero. The freeze lifted Tuesday; wishlist was missed in the restore checklist.
+
+      Technical Requirements:
+      - Confirm current state: deployment exists, replicas pinned to 0.
+      - Restore the documented baseline (2 replicas) and verify Ready + HTTP 200 through the service.
+      - Commit the baseline to the repo so the manifest matches reality.
+      - Add wishlist to the freeze restore checklist (note in README acceptable).
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "wishlist"
+      path: "repo/wishlist"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2107
+
+sim:
+  controllers: []
+  faults:
+    - key: "107-freeze-zero-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "107-freeze-zero-incident"
+    severity: "P2"
+    symptom_probes: ["wishlist-http-200", "wishlist-ready"]
+    root_cause_probes: ["wishlist-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "wishlist-http-200"
+      kind: "http"
+      params:
+        url: "http://wishlist.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "wishlist-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "wishlist"
+        namespace: "default"
+        assert: "status.readyReplicas >= 2"
+        retries: 3
+        timeout_s: 8
+    - id: "wishlist-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "wishlist"
+        file: "k8s/app.yaml"
+        must_match: "replicas: 2"
+  weights:
+    availability: 0.5
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.1
+
+hints:
+  - "kubectl get deploy wishlist: desired count says everything."
+  - "Scale is a spec, not an incident. Fix the spec — in Git."

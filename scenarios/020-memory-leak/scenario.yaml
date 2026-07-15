@@ -1,0 +1,149 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "020-memory-leak"
+  title: "Orders keep dying"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "The orders service starts OOM-crashing mid-shift. Restarts don't stick. Find the real cause and make the fix hold."
+  tags: ["kubernetes", "oom", "memory-leak", "recurrence"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-5230"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "OOMKilled restart loop on orders pods — restarts do not stick"
+    labels: ["production-issue", "kubernetes", "oomkilled", "memory-leak"]
+    body: |
+      Issue: Order intake has been flapping since mid-afternoon. Pods restart,
+      the service recovers briefly, then dies again. Customers see errors at
+      checkout submit. The night shift deployed a build behind a feature flag
+      yesterday (change #7901).
+
+      Environment: production Cluster-01 (Acme Retail primary), namespace default,
+      deployment orders (limit 128Mi).
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=orders — high restart count, intermittent Ready.
+      2. kubectl describe pod <pod-name> — Last State: Terminated, Reason:
+         OOMKilled. Memory climbs linearly until it hits the hard limit.
+      3. kubectl get deploy orders -o yaml — inspect the env the night shift's
+         rollout left live, and compare against the repo's k8s/orders.yaml.
+
+      Expected Behavior: memory stabilizes well under the limit at steady load;
+      zero OOMKilled restarts across a full recurrence window.
+
+      Immediate Remediation Required: pod deletion is NOT a fix — the deployed
+      build still leaks and the world will bring it back. Turn the flag off IN
+      SOURCE, size the limit for the new build, apply from the repo.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "orders"
+      path: "repo/orders"
+  apply:
+    - "manifests/orders.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2020
+
+sim:
+  controllers:
+    - name: "MemoryLeak"
+      params:
+        namespace: "default"
+        deployment: "orders"
+        container: "orders"
+        starts_at_sim_h: 0.05        # ~3 sim-minutes in: the leaky build lands
+  faults:
+    - key: "orders-oom"
+      # What a recurrence re-applies (SIM_ENGINE §5): the fix never reached the
+      # repo, so "the pipeline" redeploys the leaking config — a real, sustained
+      # fault (not a blip an evaluator could miss).
+      injector: "PatchEnv"
+      params:
+        namespace: "default"
+        deployment: "orders"
+        container: "orders"
+        key: "LEAK"
+        value: "on"
+  consequences: []
+
+incidents:
+  - key: "orders-oom"
+    severity: "P1"
+    symptom_probes: ["orders-http-200", "orders-replicas-ready"]
+    root_cause_probes: ["orders-fix-in-repo", "orders-limit-raised"]
+    recurrence:
+      delay_sim: 7200000000000       # 2 sim-hours (ns): mitigations come back
+
+evaluation:
+  slo_objective: 0.95
+  probes:
+    - id: "orders-http-200"
+      kind: "http"
+      params:
+        url: "http://orders.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 3
+        retries: 2
+        in_cluster: true
+    - id: "orders-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "orders"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 2
+        timeout_s: 5
+    - id: "orders-fix-in-repo"
+      kind: "repo-check"
+      # The leak flag is pinned off in SOURCE (not just live-patched).
+      params:
+        repo: "orders"
+        file: "k8s/orders.yaml"
+        must_match: 'name: LEAK[\s\S]{0,40}value: "off"'
+    - id: "orders-limit-raised"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "orders"
+        namespace: "default"
+        assert: "spec.template.spec.containers.0.resources.limits.memory == 512Mi"
+        retries: 2
+        timeout_s: 5
+  weights:
+    availability: 0.20
+    mttr: 0.10
+    error_budget_burn: 0.15
+    reliability_over_time: 0.25
+    infra_correctness: 0.10
+    automation_quality: 0.20
+
+hints:
+  - "The pods restart on their own. What does `kubectl describe pod` say about the LAST terminated state — exit code and reason?"
+  - "OOMKilled. Watch memory climb live: `kubectl top pod` (or exec in and read /sys/fs/cgroup/memory.current). Steady climb = leak, not load."
+  - "What changed? Compare the Deployment's env (`kubectl get deploy orders -o yaml`) with what's in the repo. The night shift's flag is live."
+  - "Deleting the pod buys you minutes — the deployed build still leaks. Turn the flag off AND size the limit for the new build."
+  - "Make it hold: the fix goes in the repo's k8s/orders.yaml (flag off, limit raised) and gets applied from there. Live-only edits recur."

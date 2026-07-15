@@ -1,0 +1,110 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "406-wrong-dbname"
+  title: "Profiles service reports its database does not exist"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "The provisioning template's default ('app') shipped instead of the service contract ('profiles')."
+  tags: ["postgres", "configuration"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4955"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "profilesdb provisioned with the wrong database name — consumers expect 'profiles'"
+    labels: ["postgres", "configuration", "provisioning"]
+    body: |
+      Issue: Every consumer of profilesdb fails with: FATAL database profiles does not exist. The instance is healthy — it just bootstrapped the template default database name instead of the contracted one.
+
+      Environment: Acme Retail primary cluster; profilesdb; consumer contract: database name 'profiles'.
+
+      Steps to Reproduce / Logs:
+      1. From any client: psql -d profiles → FATAL does not exist.
+      2. kubectl exec into profilesdb: psql -l — what databases DID bootstrap?
+      3. kubectl get deploy profilesdb -o yaml — read POSTGRES_DB.
+
+      Expected Behavior: database 'profiles' exists and accepts queries; contract restored.
+
+      Immediate Remediation Required: Fix POSTGRES_DB and re-roll (bootstrap env only applies to a fresh data dir — this instance is ephemeral-storage, so a restart re-inits), verify psql -d profiles, commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "profilesdb"
+      path: "repo/profilesdb"
+  apply:
+    - "manifests/db.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2406
+
+sim:
+  controllers: []
+  faults:
+    - key: "406-wrong-dbname-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "406-wrong-dbname-incident"
+    severity: "P2"
+    symptom_probes: ["profiles-db-exists"]
+    root_cause_probes: ["profilesdb-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "profiles-db-exists"
+      kind: "db"
+      params:
+        namespace: "default"
+        pod_selector: "app=profilesdb"
+        database: "profiles"
+        password: "acme-db-local"
+        sql: "select 1"
+        timeout_s: 10
+        retries: 3
+    - id: "profilesdb-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "profilesdb"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "profilesdb-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "profilesdb"
+        file: "k8s/db.yaml"
+        must_match: "POSTGRES_DB, value: \"profiles\""
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.2
+
+hints:
+  - "psql -l inside the instance lists what actually exists."
+  - "POSTGRES_DB only acts at FIRST boot of an empty data dir — know your bootstrap semantics."
+  - "This instance uses ephemeral storage, so a corrected spec re-bootstraps on rollout."

@@ -1,0 +1,121 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "510-timed-disk-pressure"
+  title: "Archiver volume filling on the clock — writes will fail"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "Disk fills on the sim-clock (real bytes). Find the culprit, clear it, and add rotation — clearing alone recurs."
+  tags: ["disk", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-7015"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Archiver /data climbing after shift start — a growing file, no rotation"
+    labels: ["disk", "storage", "sim-clock", "log-rotation"]
+    body: |
+      Issue: Disk-usage alerting fired for archiver's /data mid-shift. It was fine at shift start. A large file appeared and is growing; when it hits the ceiling, writes fail.
+
+      Environment: Acme Retail primary cluster, namespace default; archiver /data.
+
+      Steps to Reproduce / Logs:
+      1. kubectl exec into the pod: `du -sh /data/*` — the culprit file.
+      2. Clear it — but ask WHY it grew (no rotation).
+      3. Add a rotation policy to the repo so it can't refill.
+
+      Expected Behavior: the oversized file cleared, headroom restored, rotation codified.
+
+      Immediate Remediation Required: Clear + commit a rotation policy (clearing alone recurs).
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "archiver"
+      path: "repo/archiver"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7510
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "FillDisk"
+        at_sim_h: 0.03
+        params:
+          namespace: "default"
+          pod_selector: "app=archiver"
+          path: "/data/audit.dump"
+          megabytes: 96
+  faults:
+    - key: "510-timed-disk-pressure-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "510-timed-disk-pressure-incident"
+    severity: "P1"
+    symptom_probes: ["archiver-disk-clear"]
+    root_cause_probes: ["archiver-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "archiver-disk-clear"
+      kind: "exec"
+      params:
+        command: "test ! -s /data/audit.dump"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+        namespace: "default"
+        pod_selector: "app=archiver"
+    - id: "archiver-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "archiver"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "archiver-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "archiver"
+        file: "logrotate.conf"
+        must_match: "CAP-7015"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Fine at shift start — the fill LANDED on the clock. `du -sh /data/*`."
+  - "Clear the culprit; then ask why it grew unbounded."
+  - "Commit a rotation policy — clearing alone recurs."

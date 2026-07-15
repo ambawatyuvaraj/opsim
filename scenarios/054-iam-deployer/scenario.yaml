@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "054-iam-deployer"
+  title: "Create the CI deployer role with a scoped inline policy"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 45
+  summary: "Give the pipeline exactly the power it needs and not one action more."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-413"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-413: Provision ci-deployer IAM role assumable by the pipeline principal, S3-scoped policy"
+    labels: ["terraform", "aws", "iam", "least-privilege"]
+    body: |
+      As a Platform Engineer,
+      I want a ci-deployer role with a trust policy for the pipeline and an inline policy scoped to the deploy bucket,
+      So that deploys stop running on personal credentials and the blast radius is bounded.
+
+      Workspace: the `iam-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Role `acme-ci-deployer` exists; trust policy allows sts:AssumeRole for the root principal (sandbox stand-in for the CI principal).
+      - Inline policy `deploy-policy` allows s3:PutObject/GetObject/ListBucket on acme-deploy-artifacts only.
+      - Artifacts bucket `acme-deploy-artifacts` provisioned in the same module.
+      - Module pushed (outputs: role arn).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "iam-infra"
+      path: "repo/iam-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3054
+
+sim:
+  controllers: []
+  faults:
+    - key: "054-iam-deployer-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "054-iam-deployer-incident"
+    severity: "P2"
+    symptom_probes: ["role-exists", "policy-scoped"]
+    root_cause_probes: ["iam-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "role-exists"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws iam get-role --role-name acme-ci-deployer --output json | grep -q AssumeRole"
+        timeout_s: 20
+        retries: 2
+    - id: "policy-scoped"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws iam get-role-policy --role-name acme-ci-deployer --policy-name deploy-policy --output json | grep -q deploy-artifacts"
+        timeout_s: 20
+        retries: 2
+    - id: "iam-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "iam-infra"
+        file: "main.tf"
+        must_match: "aws_iam_role_policy"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Two policies live on a role: who may ASSUME it (trust) and what it may DO (permissions). Don't conflate them."
+  - "Scope Resource to the bucket ARN and its /* objects — never *."
+  - "get-role shows trust; get-role-policy shows permissions. Verify both."

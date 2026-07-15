@@ -1,0 +1,1 @@
+The migration left a hard `false` placeholder where the real test invocation belonged, so every run failed. Read the run log to see it, wire the real suite (it should run AND report success), push, and confirm a NEW run goes green. Never make a red pipeline pass by deleting the step or no-op'ing the assertion.

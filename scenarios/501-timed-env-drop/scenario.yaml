@@ -1,0 +1,121 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "501-timed-env-drop"
+  title: "Billing crash-loops after a config push you didn't make"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A config change lands on the clock and strips a required env var. Restore it and codify so it holds."
+  tags: ["kubernetes", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-7008"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Billing CrashLoopBackOff appeared mid-shift — required env vanished"
+    labels: ["kubernetes", "configuration", "sim-clock", "crashloopbackoff"]
+    body: |
+      Issue: Billing was healthy, then began crash-looping. The pods print a FATAL about a missing setting they need at boot. No deploy is on the board — a live config change stripped the env.
+
+      Environment: Acme Retail primary cluster, namespace default; billing.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=billing -w — catch the transition to CrashLoopBackOff.
+      2. kubectl logs <pod> --previous — the exact setting it refuses to start without.
+      3. Restore it AND commit it so a reconcile can't strip it again.
+
+      Expected Behavior: billing starts with the required region, 2/2 Ready, HTTP 200, and the env codified in the repo.
+
+      Immediate Remediation Required: Restore the env var and commit it (a live-only fix recurs).
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "billing"
+      path: "repo/billing"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7501
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "PatchEnv"
+        at_sim_h: 0.03
+        params:
+          namespace: "default"
+          deployment: "billing"
+          container: "billing"
+          key: "BILLING_REGION"
+          value: ""
+  faults:
+    - key: "501-timed-env-drop-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "501-timed-env-drop-incident"
+    severity: "P1"
+    symptom_probes: ["billing-http-200", "billing-ready"]
+    root_cause_probes: ["billing-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "billing-http-200"
+      kind: "http"
+      params:
+        url: "http://billing.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "billing-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "billing"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "billing-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "billing"
+        file: "k8s/app.yaml"
+        must_match: "REQUIRED OPS-7008"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    reliability_over_time: 0.1
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "It broke mid-shift — watch for the CrashLoop transition."
+  - "Previous logs name the missing setting."
+  - "Restore + commit it as REQUIRED so it can't be stripped again."

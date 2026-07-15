@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: authz
+  namespace: default
+  labels: { app: authz }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: authz }
+  template:
+    metadata:
+      labels: { app: authz }
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels: { app: authz }
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: authz
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: authz
+  namespace: default
+  labels: { app: authz }
+spec:
+  selector: { app: authz }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

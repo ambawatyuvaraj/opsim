@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: debug-shell-leftover
+  namespace: default
+  labels: { owner: unknown }
+spec:
+  containers:
+    - name: shell
+      image: alpine:3.21
+      command: ["sleep", "infinity"]

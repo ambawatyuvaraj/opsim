@@ -1,0 +1,121 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "071-disk-pressure"
+  title: "Ledger volume filling up — writes will fail soon"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "Disk fills on the clock (real bytes to a real volume). Find the culprit file, clear it, and stop it recurring."
+  tags: ["disk", "storage", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-5517"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Ledger data volume approaching full — a large file appeared, growing"
+    labels: ["disk", "storage", "log-rotation", "production-issue"]
+    body: |
+      Issue: Disk-usage alerting fired for the ledger service's data volume. A single large file appeared and is growing; if it hits the ceiling, writes fail and ledger stops. This started during the shift, not at deploy.
+
+      Environment: Acme Retail primary cluster, namespace default; ledger /data volume.
+
+      Steps to Reproduce / Logs:
+      1. kubectl exec into a ledger pod: `du -sh /data/*` — what is eating the space?
+      2. The culprit is a real file. Confirm its size with `ls -lh`.
+      3. Clear it — but ask WHY it grew (rotation? a debug dump?) so it doesn't come back.
+
+      Expected Behavior: the oversized file cleared; the volume has headroom; rotation codified so it can't recur.
+
+      Immediate Remediation Required: Clear the file now, then commit a log-rotation policy to the repo (the honest fix — clearing alone recurs).
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "ledger"
+      path: "repo/ledger"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3071
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "FillDisk"
+        at_sim_h: 0.05
+        params:
+          namespace: "default"
+          pod_selector: "app=ledger"
+          path: "/data/debug.dump"
+          megabytes: 96
+  faults:
+    - key: "071-disk-pressure-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "071-disk-pressure-incident"
+    severity: "P1"
+    symptom_probes: ["ledger-disk-clear"]
+    root_cause_probes: ["ledger-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "ledger-disk-clear"
+      kind: "exec"
+      params:
+        command: "P=/data/debug.dump; test ! -s $P"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+        namespace: "default"
+        pod_selector: "app=ledger"
+    - id: "ledger-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "ledger"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "ledger-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "ledger"
+        file: "logrotate.conf"
+        must_match: "OPS-5517"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.1
+    infra_correctness: 0.15
+    automation_quality: 0.25
+
+hints:
+  - "`du -sh /data/*` from inside the pod names the culprit immediately."
+  - "It's one big file. Clearing it fixes the symptom."
+  - "Clearing alone RECURS. Commit a rotation policy — that's the root-cause credit."

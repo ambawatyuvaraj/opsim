@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: archiver
+  namespace: default
+  labels: { app: archiver }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: archiver }
+  template:
+    metadata:
+      labels: { app: archiver }
+    spec:
+      containers:
+        - name: archiver
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: archiver
+  namespace: default
+  labels: { app: archiver }
+spec:
+  selector: { app: archiver }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

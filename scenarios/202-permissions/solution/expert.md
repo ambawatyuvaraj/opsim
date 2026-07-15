@@ -1,0 +1,1 @@
+The instinct to 'just run it as root' is the wrong fix — it widens privilege to paper over a permissions bug. `ls -ld` the failing path, compare owner to the unit's User=, and `chown` to match. Least privilege stays intact.

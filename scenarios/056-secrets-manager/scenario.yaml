@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "056-secrets-manager"
+  title: "Move the webhook signing secret into Secrets Manager"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "A real secret in a real secrets manager, staged for the rotation program."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-415"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-415: Provision acme/webhooks/signing secret with rotation-ready tags and recovery window"
+    labels: ["terraform", "aws", "secrets-management"]
+    body: |
+      As a Platform Engineer,
+      I want the webhook signing secret managed in Secrets Manager with a 7-day recovery window,
+      So that the rotation program can adopt it and accidental deletion is survivable.
+
+      Workspace: the `secrets-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Secret `acme/webhooks/signing` exists with a value set.
+      - recovery_window_in_days = 7.
+      - Tagged rotation=pending and Team=platform.
+      - Module pushed (outputs: secret arn).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "secrets-infra"
+      path: "repo/secrets-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3056
+
+sim:
+  controllers: []
+  faults:
+    - key: "056-secrets-manager-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "056-secrets-manager-incident"
+    severity: "P2"
+    symptom_probes: ["secret-exists", "secret-has-value"]
+    root_cause_probes: ["secrets-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "secret-exists"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws secretsmanager describe-secret --secret-id acme/webhooks/signing --output json | grep -q signing"
+        timeout_s: 20
+        retries: 2
+    - id: "secret-has-value"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws secretsmanager get-secret-value --secret-id acme/webhooks/signing --output json | grep -q synthetic-signing-key"
+        timeout_s: 20
+        retries: 2
+    - id: "secrets-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "secrets-infra"
+        file: "main.tf"
+        must_match: "aws_secretsmanager_secret_version"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Secret and secret VERSION are separate resources — the value lives on the version."
+  - "recovery_window_in_days is the un-delete insurance; 0 means gone-forever."
+  - "describe-secret for metadata, get-secret-value for the payload."

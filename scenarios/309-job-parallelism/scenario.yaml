@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "309-job-parallelism"
+  title: "The reindex job has been 'almost done' for four days"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "Ten parallel workers, one CPU each, in a namespace budgeted for two CPUs total. The math has been failing for days."
+  tags: ["batch", "quota"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4984"
+    priority: "P2"
+    issue_type: "Task"
+    title: "Finish the search reindex inside the namespace CPU budget"
+    labels: ["job", "parallelism", "quota", "batch"]
+    body: |
+      Objective: Complete the search reindex Job (4 completions) within the namespace CPU quota, without starving the serving workload.
+
+      Context: The reindex Job was configured for the batch cluster: parallelism 10, 1 CPU per worker. This namespace has requests.cpu: 2 total, of which the search frontend uses 0.2. Workers can't schedule; the Job spins forever; search relevance degrades daily.
+
+      Technical Requirements:
+      - Diagnose: describe the Job's pods/ReplicaSet — quota denials on requests.cpu.
+      - Re-plan the batch: parallelism × per-worker request must fit the remaining budget (≈1.8 CPU).
+      - Jobs are immutable — delete and re-create with the corrected spec.
+      - End state: Job COMPLETE (4/4), search frontend untouched, corrected spec committed.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "reindex"
+      path: "repo/reindex"
+  apply:
+    - "manifests/00-quota.yaml"
+    - "manifests/05-app.yaml"
+    - "manifests/10-job.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2309
+
+sim:
+  controllers: []
+  faults:
+    - key: "309-job-parallelism-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "309-job-parallelism-incident"
+    severity: "P2"
+    symptom_probes: ["reindex-complete"]
+    root_cause_probes: ["reindex-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "reindex-complete"
+      kind: "k8s-resource"
+      params:
+        group: "batch"
+        version: "v1"
+        resource: "jobs"
+        name: "reindex"
+        namespace: "default"
+        assert: "status.succeeded >= 4"
+        retries: 3
+        timeout_s: 10
+    - id: "searchfront-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "searchfront"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "reindex-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "reindex"
+        file: "k8s/job.yaml"
+        must_match: "parallelism: 2"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.1
+    infra_correctness: 0.15
+    automation_quality: 0.25
+
+hints:
+  - "The Job isn't slow — its workers are being REFUSED. Check quota events."
+  - "Batch math: parallelism × request ≤ budget − serving. Solve for parallelism."
+  - "Jobs are immutable. Delete, fix, re-create."
+  - "Completions matter, not speed. 2 workers finishing beats 10 workers never starting."

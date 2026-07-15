@@ -1,0 +1,1 @@
+This is not broken-at-start — it BROKE during your shift. Use `-w`/events to find the moment and the bad tag, roll back, and PIN the image in the repo. An in-cluster-only rollback recurs the next time something reconciles the manifest.

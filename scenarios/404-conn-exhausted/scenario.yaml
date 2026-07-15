@@ -1,0 +1,114 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "404-conn-exhausted"
+  title: "'FATAL: remaining connection slots reserved' — orders DB full"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "The report pool has no upper bound; the database has a low one. Applications lose that fight."
+  tags: ["postgres", "connections"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4941"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "ordersdb refusing app connections — connection slots exhausted by report workers"
+    labels: ["postgres", "connections", "pooling", "production-issue"]
+    body: |
+      Issue: Application connections to ordersdb fail with 'remaining connection slots are reserved'. The DB runs max_connections=8 (a 'temporary' setting from the last incident, three months old). The new report workers hold five idle-in-transaction connections, permanently.
+
+      Environment: Acme Retail primary cluster; ordersdb (postgres, max_connections=8), report-workers holding 5.
+
+      Steps to Reproduce / Logs:
+      1. From the DB pod: psql as app_user — FATAL, no slots.
+      2. As postgres (superuser slots are reserved): SELECT count(*), usename FROM pg_stat_activity GROUP BY usename;
+      3. Who holds what? SELECT state, count(*) FROM pg_stat_activity GROUP BY state;
+      4. Read the DB's max_connections and the workers' pool behavior.
+
+      Expected Behavior: app connections succeed reliably; capacity sized for workers + app + headroom.
+
+      Immediate Remediation Required: Raise max_connections to a sized value (the 8 was incident debris), restart the DB, verify app connects, commit — and file the unbounded worker pool as a follow-up.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "ordersdb"
+      path: "repo/ordersdb"
+  apply:
+    - "manifests/00-init.yaml"
+    - "manifests/05-db.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2404
+
+sim:
+  controllers: []
+  faults:
+    - key: "404-conn-exhausted-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "404-conn-exhausted-incident"
+    severity: "P1"
+    symptom_probes: ["app-can-connect"]
+    root_cause_probes: ["ordersdb-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "app-can-connect"
+      kind: "exec"
+      params:
+        namespace: "default"
+        pod_selector: "app=ordersdb"
+        command: "PGPASSWORD=app-pass psql -h ordersdb.default.svc.cluster.local -U app_user -d orders -tAc \"select 1\""
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+    - id: "ordersdb-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "ordersdb"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "ordersdb-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "ordersdb"
+        file: "k8s/db.yaml"
+        must_match: "max_connections=100"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.1
+    infra_correctness: 0.15
+    automation_quality: 0.25
+
+hints:
+  - "Superuser slots are reserved — use them to look INSIDE while apps are locked out."
+  - "pg_stat_activity: who, how many, what state. Follow the idle-in-transaction trail."
+  - "Two bugs: a starvation limit AND an unbounded pool. Fix capacity now, file the pool."
+  - "psql as the APP user is your verification, not psql as postgres."

@@ -1,0 +1,5 @@
+backend/bin/
+backend/api
+*.log
+.env
+.opsimctl

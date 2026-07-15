@@ -1,0 +1,114 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "003-service-selector"
+  title: "Search returns connection errors"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "Search pods look healthy but nothing can reach them."
+  tags: ["kubernetes", "service", "selector", "endpoints"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-4901"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Search API unreachable from storefront after replatform merge"
+    labels: ["service-discovery", "endpoints", "kubernetes", "selector"]
+    body: |
+      Issue: Storefront calls to the search API fail with connection refused since
+      the replatform merge landed. The search team insists their pods are healthy —
+      and they are. Nothing is routing to them.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. From any client: curl http://search.default.svc.cluster.local/ → connection refused.
+      2. kubectl get pods -l app=search — all Running and Ready.
+      3. kubectl get endpoints search — inspect carefully. A Service with no endpoints
+         routes nowhere, regardless of pod health.
+
+      Expected Behavior: the search Service selects the search pods; endpoints
+      populated; storefront requests return HTTP 200.
+
+      Immediate Remediation Required: reconnect the Service to its pods, then commit
+      the corrected manifest so the replatform branch can't reintroduce the drift.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "search"
+      path: "repo/search"
+  apply:
+    - "manifests/search.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1003
+
+sim:
+  controllers: []
+  faults:
+    - key: "003-service-selector-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "003-service-selector-incident"
+    severity: "P2"
+    symptom_probes: ["search-http-200"]
+    root_cause_probes: ["search-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "search-http-200"
+      kind: "http"
+      params:
+        url: "http://search.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "search-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "search"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "search-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "search"
+        file: "k8s/search.yaml"
+        must_match: "selector:\\s*\\{\\s*app:\\s*search\\s*\\}"
+  weights:
+    availability: 0.5
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.1
+
+hints:
+  - "Pods green but connections refused — what sits between a client and a pod?"
+  - "`kubectl get endpoints search`. Empty? A Service only routes to pods its selector matches."
+  - "Compare the Service selector with the pod labels (`kubectl get pods --show-labels`)."
+  - "Fix the selector, confirm endpoints appear, and commit the corrected manifest."

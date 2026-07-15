@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "104-stuck-rollout"
+  title: "Quotes v2 rollout has been 'progressing' for six hours"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "The release train is blocked: the rollout neither completes nor fails loudly."
+  tags: ["release", "rollout"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4907"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Quotes deployment stuck — new ReplicaSet never becomes Ready"
+    labels: ["release", "rollout", "readiness", "progressdeadline"]
+    body: |
+      Issue: The quotes v2 rollout started at 08:12 and is still 'progressing'. Release engineering can't ship anything behind it. kubectl rollout status hangs.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl rollout status deploy/quotes — waiting forever.
+      2. kubectl get rs -l app=quotes — the new ReplicaSet has pods; are any Ready?
+      3. kubectl describe pod on a new pod — why does readiness fail on v2?
+
+      Expected Behavior: the rollout completes: all replicas of a WORKING version Ready and serving 200.
+
+      Immediate Remediation Required: Either fix v2's readiness contract or roll back — then codify the working spec. A rollout stuck half-done is the worst of both worlds.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "quotes"
+      path: "repo/quotes"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2104
+
+sim:
+  controllers: []
+  faults:
+    - key: "104-stuck-rollout-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "104-stuck-rollout-incident"
+    severity: "P1"
+    symptom_probes: ["quotes-http-200", "quotes-ready"]
+    root_cause_probes: ["quotes-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "quotes-http-200"
+      kind: "http"
+      params:
+        url: "http://quotes.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "quotes-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "quotes"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "quotes-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "quotes"
+        file: "k8s/app.yaml"
+        must_match: "path: \"/\", port: 80"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "A rollout 'progresses' until every new pod passes readiness. Are they?"
+  - "The new version probes /ready. Does this build serve it?"
+  - "Decide like a release engineer: fix forward or roll back — but leave the repo matching reality."

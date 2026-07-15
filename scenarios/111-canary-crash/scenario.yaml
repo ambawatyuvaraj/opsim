@@ -1,0 +1,121 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "111-canary-crash"
+  title: "Recsys canary is a lawn dart — promotion gate blocked"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "Stable serves fine; the canary track dies on arrival. Promotion is frozen until the canary is green or gone."
+  tags: ["release", "canary"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4958"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Recsys canary crash-looping — release promotion blocked at 25%"
+    labels: ["release", "canary", "progressive-delivery"]
+    body: |
+      Issue: The recsys canary (track=canary, 1 pod) crash-loops with exit 139. The promotion pipeline is frozen at the canary stage; stable still carries all traffic, but no release can proceed.
+
+      Environment: Acme Retail primary cluster, namespace default; canary pattern: shared service, track labels.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=recsys --show-labels — stable Ready, canary CrashLoopBackOff.
+      2. kubectl logs the canary pod --previous — exit 139 is a segfault-class death.
+      3. Decide: fix the canary build config, or pull the canary and unblock the train.
+
+      Expected Behavior: canary track Ready (or cleanly withdrawn), promotion unblocked, stable never impacted.
+
+      Immediate Remediation Required: Make the canary healthy (this build's crash flag was a bad launch config — see repo), verify both tracks, commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "recsys"
+      path: "repo/recsys"
+  apply:
+    - "manifests/00-stable.yaml"
+    - "manifests/10-canary.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2111
+
+sim:
+  controllers: []
+  faults:
+    - key: "111-canary-crash-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "111-canary-crash-incident"
+    severity: "P1"
+    symptom_probes: ["recsys-canary-ready"]
+    root_cause_probes: ["recsys-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "recsys-http-200"
+      kind: "http"
+      params:
+        url: "http://recsys.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "recsys-stable-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "recsys"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "recsys-canary-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "recsys-canary"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "recsys-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "recsys"
+        file: "k8s/canary.yaml"
+        must_match: "image: nginx:1\\.27-alpine\\s*\\n          ports:"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "--show-labels separates the tracks. Which one is dying?"
+  - "Exit 139 = signal 11. This canary never had a chance — look at how it's launched."
+  - "Canary discipline: green or gone. Either way, the repo decides."

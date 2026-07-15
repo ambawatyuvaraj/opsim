@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "540-timed-db-endpoint"
+  title: "Orders API can't reach its database after a mid-shift config change"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "A config change swaps the DB host to a decommissioned name on the clock. Restore the real endpoint and codify."
+  tags: ["postgres", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-7050"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Orders API DB endpoint repointed to a dead host mid-shift — connections failing"
+    labels: ["postgres", "configuration", "sim-clock", "dns"]
+    body: |
+      Issue: Orders API DB connectivity broke mid-shift. The database (ordersdb) is healthy; the API's DB_HOST config was changed to an old datacenter name that no longer resolves.
+
+      Environment: Acme Retail primary cluster, namespace default; orders-api → ordersdb.
+
+      Steps to Reproduce / Logs:
+      1. From the probe pod: getent hosts the value in the orders-api config (DB_HOST) — the current one doesn't resolve.
+      2. kubectl get cm orders-api-conf -o yaml — what host is it pointing at NOW vs the real service?
+      3. Restore the in-cluster service name and codify.
+
+      Expected Behavior: the DB_HOST points at the real ordersdb service (resolves), and the config is codified in the repo.
+
+      Immediate Remediation Required: Restore DB_HOST to the in-cluster service and commit it.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "orders-api"
+      path: "repo/orders-api"
+  apply:
+    - "manifests/00-db.yaml"
+    - "manifests/05-conf.yaml"
+    - "manifests/10-api.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7540
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ApplyManifest"
+        at_sim_h: 0.03
+        params:
+          manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata: { name: orders-api-conf, namespace: default }\ndata:\n  DB_HOST: \"ordersdb-old.dc1.acme.corp\"\n"
+          revert_manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata: { name: orders-api-conf, namespace: default }\ndata:\n  DB_HOST: \"ordersdb.default.svc.cluster.local\"\n"
+  faults:
+    - key: "540-timed-db-endpoint-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "540-timed-db-endpoint-incident"
+    severity: "P1"
+    symptom_probes: ["orders-conf-correct"]
+    root_cause_probes: ["orders-api-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "orders-db-resolves"
+      kind: "dns"
+      params:
+        host: "ordersdb.default.svc.cluster.local"
+        timeout_s: 6
+        retries: 3
+    - id: "orders-conf-correct"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "kubectl get cm orders-api-conf -n default -o jsonpath='{.data.DB_HOST}' | grep -q '^ordersdb.default.svc.cluster.local$'"
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+    - id: "orders-api-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "orders-api"
+        file: "k8s/conf.yaml"
+        must_match: "pinned DATA-7050"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "getent the DB_HOST value from a pod — it doesn't resolve."
+  - "The ConfigMap points at a decommissioned host; restore the in-cluster service name."
+  - "Commit the corrected DB_HOST so a reconcile can't repoint it."

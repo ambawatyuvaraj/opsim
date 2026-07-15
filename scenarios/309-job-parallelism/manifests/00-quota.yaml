@@ -1,0 +1,8 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: cpu-cap
+  namespace: default
+spec:
+  hard:
+    requests.cpu: "2"

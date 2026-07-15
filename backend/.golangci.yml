@@ -1,0 +1,12 @@
+# golangci-lint v2 config (TESTING.md §5). Keep the set lean; add linters deliberately.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - misspell
+    - unconvert
+    - unparam
+formatters:
+  enable:
+    - gofmt
+    - goimports

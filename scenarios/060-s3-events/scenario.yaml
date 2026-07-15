@@ -1,0 +1,107 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "060-s3-events"
+  title: "Wire upload notifications: S3 events into the ingest queue"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 50
+  summary: "When a file lands, a message must follow. Bucket, queue, policy, notification — the full ingestion handshake."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-419"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-419: S3 → SQS event notification for acme-uploads (ObjectCreated, prefix incoming/)"
+    labels: ["terraform", "aws", "s3", "sqs", "event-driven"]
+    body: |
+      As a Platform Engineer,
+      I want ObjectCreated events from the uploads bucket delivered to the ingest queue,
+      So that the ingest pipeline reacts to uploads in seconds without polling the bucket.
+
+      Workspace: the `ingest-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Bucket `acme-uploads` and queue `acme-ingest` exist.
+      - Queue policy allows S3 (the bucket) to SendMessage.
+      - Bucket notification: s3:ObjectCreated:* → the queue, filtered to prefix incoming/.
+      - Module pushed (outputs: bucket, queue url).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "ingest-infra"
+      path: "repo/ingest-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3060
+
+sim:
+  controllers: []
+  faults:
+    - key: "060-s3-events-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "060-s3-events-incident"
+    severity: "P2"
+    symptom_probes: ["notification-wired", "event-flows"]
+    root_cause_probes: ["ingest-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "notification-wired"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws s3api get-bucket-notification-configuration --bucket acme-uploads --output json | grep -q QueueArn"
+        timeout_s: 20
+        retries: 2
+    - id: "event-flows"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "echo test-payload > /tmp/e2e.txt && aws s3 cp /tmp/e2e.txt s3://acme-uploads/incoming/e2e.txt >/dev/null && sleep 3 && aws sqs receive-message --queue-url $(aws sqs get-queue-url --queue-name acme-ingest --output text) --wait-time-seconds 5 --output json | grep -q e2e.txt"
+        timeout_s: 20
+        retries: 2
+    - id: "ingest-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "ingest-infra"
+        file: "main.tf"
+        must_match: "aws_s3_bucket_notification"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Order matters: the queue POLICY must exist before the bucket notification validates."
+  - "The notification's queue block wants the ARN; the policy allows the s3 service principal."
+  - "The best verification is END TO END: upload a file, receive the message. Do it."
+  - "depends_on makes the ordering explicit instead of lucky."

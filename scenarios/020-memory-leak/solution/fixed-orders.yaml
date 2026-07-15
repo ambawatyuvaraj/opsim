@@ -1,0 +1,70 @@
+# Patched orders deployment — the intended REAL fix (leak off in source + limit raised).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-app
+  namespace: default
+data:
+  app.py: |
+    import http.server, threading, time, os
+    buf = []
+    def leak():
+        while True:
+            buf.append(bytearray(4 * 1024 * 1024))  # 4 MiB/s — real memory
+            time.sleep(1)
+    if os.environ.get("LEAK", "") == "on":
+        threading.Thread(target=leak, daemon=True).start()
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"orders ok\n"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a): pass
+    http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: default
+  labels: { app: orders }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: orders }
+  template:
+    metadata:
+      labels: { app: orders }
+    spec:
+      containers:
+        - name: orders
+          image: python:3.12-alpine
+          command: ["python", "/app/app.py"]
+          env:
+            - { name: PORT, value: "8080" }
+            - { name: LEAK, value: "off" }    # FIXED: leak flag pinned off in source
+          ports: [{ containerPort: 8080 }]
+          volumeMounts: [{ name: app, mountPath: /app }]
+          readinessProbe:
+            httpGet: { path: "/", port: 8080 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          resources:
+            requests: { cpu: "25m", memory: "64Mi" }
+            limits: { cpu: "200m", memory: "512Mi" }   # FIXED: sized for the new build
+      volumes:
+        - name: app
+          configMap: { name: orders-app }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  namespace: default
+  labels: { app: orders }
+spec:
+  selector: { app: orders }
+  ports: [{ name: http, port: 80, targetPort: 8080 }]
+  type: ClusterIP

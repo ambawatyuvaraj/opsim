@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "055-ssm-params"
+  title: "Migrate payments config to the SSM parameter tree"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "Config out of env-var sprawl and into a real parameter store with a real encrypted secret."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-414"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-414: Provision /acme/payments/* SSM parameters incl. SecureString for the API key"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want the payments service configuration under /acme/payments/ in Parameter Store, secrets as SecureString,
+      So that config changes stop requiring redeploys and secrets stop living in plaintext manifests.
+
+      Workspace: the `config-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Parameter `/acme/payments/db_url` (String) exists.
+      - Parameter `/acme/payments/timeout_ms` (String, value 2500) exists.
+      - Parameter `/acme/payments/api_key` is a SecureString and decrypts.
+      - Module pushed (outputs: parameter names list).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "config-infra"
+      path: "repo/config-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3055
+
+sim:
+  controllers: []
+  faults:
+    - key: "055-ssm-params-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "055-ssm-params-incident"
+    severity: "P2"
+    symptom_probes: ["params-exist", "securestring-decrypts"]
+    root_cause_probes: ["config-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "params-exist"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws ssm get-parameter --name /acme/payments/timeout_ms --output text | grep -q 2500"
+        timeout_s: 20
+        retries: 2
+    - id: "securestring-decrypts"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws ssm get-parameter --name /acme/payments/api_key --with-decryption --output json | grep -q SecureString"
+        timeout_s: 20
+        retries: 2
+    - id: "config-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "config-infra"
+        file: "main.tf"
+        must_match: "type\\s*=\\s*\"SecureString\""
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Parameter Store trees are just names with slashes — but consumers rely on the convention. Follow the ticket's paths exactly."
+  - "SecureString encrypts at rest; reading it back needs --with-decryption."
+  - "The sandbox key is synthetic by policy — real secrets never enter the simulator."

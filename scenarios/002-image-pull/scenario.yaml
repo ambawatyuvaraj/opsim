@@ -1,0 +1,119 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "002-image-pull"
+  title: "New gallery release won't start"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "The product gallery rollout is stuck: new pods never come up."
+  tags: ["kubernetes", "imagepullbackoff", "registry"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4890"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Gallery v2 rollout stuck — replacement pods never start"
+    labels: ["release", "imagepullbackoff", "registry", "kubernetes"]
+    body: |
+      Issue: This morning's gallery v2 release (change #7741) never completed. The
+      rollout replaced the old ReplicaSet but the new pods are not serving traffic.
+      Release manager is blocking the release train until root cause is confirmed.
+
+      Environment: staging-equivalent cluster (Acme Retail primary), namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -n default — new gallery pods stuck, STATUS is not Running.
+      2. kubectl describe pod <pod-name> — read the events at the bottom carefully.
+      3. kubectl rollout history deploy/gallery — compare against the previous revision.
+
+      Expected Behavior: `kubectl rollout status deploy/gallery` completes; 2/2 replicas
+      Ready and serving HTTP 200 on the ClusterIP service.
+
+      Immediate Remediation Required: restore gallery to a serving state, then make
+      sure the repo's k8s/gallery.yaml can never ship this failure mode again — the
+      next deploy must come from a corrected source of truth.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "gallery"
+      path: "repo/gallery"
+  apply:
+    - "manifests/gallery.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1002
+
+sim:
+  controllers: []
+  faults:
+    - key: "002-image-pull-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "002-image-pull-incident"
+    severity: "P2"
+    symptom_probes: ["gallery-http-200", "gallery-replicas-ready"]
+    root_cause_probes: ["gallery-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "gallery-http-200"
+      kind: "http"
+      params:
+        url: "http://gallery.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "gallery-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "gallery"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "gallery-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "gallery"
+        file: "k8s/gallery.yaml"
+        must_match: "image:\\s*nginx:1\\.27-alpine"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Are the pods even running? `kubectl get pods` — look at STATUS."
+  - "ImagePullBackOff. Describe the pod and read the pull error carefully."
+  - "Does that image tag exist anywhere? Compare with what ran before (`kubectl rollout history deploy/gallery`)."
+  - "Point the Deployment at an image that exists, roll out, and fix the repo so the next deploy doesn't repeat this."

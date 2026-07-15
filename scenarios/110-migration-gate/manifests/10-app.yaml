@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog-v2
+  namespace: default
+  labels: { app: catalog-v2 }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: catalog-v2 }
+  template:
+    metadata:
+      labels: { app: catalog-v2 }
+    spec:
+      initContainers:
+        - name: wait-migration
+          image: alpine:3.21
+          command: ["sh", "-c", "until wget -q -T 2 -O /dev/null http://migration-gate.default.svc.cluster.local/ 2>/dev/null; do echo waiting for migration; sleep 3; done"]
+      containers:
+        - name: catalog-v2
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog-v2
+  namespace: default
+  labels: { app: catalog-v2 }
+spec:
+  selector: { app: catalog-v2 }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

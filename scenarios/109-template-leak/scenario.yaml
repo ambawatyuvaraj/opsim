@@ -1,0 +1,112 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "109-template-leak"
+  title: "search-v2: InvalidImageName from a half-rendered template"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "Someone applied a template instead of its output. The kubelet does not speak Helm."
+  tags: ["release", "templating"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4940"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "search-v2 InvalidImageName — unrendered template variable shipped to the cluster"
+    labels: ["release", "templating", "helm"]
+    body: |
+      Issue: search-v2 pods fail instantly with InvalidImageName. The image reference in the live spec contains template syntax — the manifest was applied without rendering.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=search-v2 — InvalidImageName.
+      2. kubectl get deploy search-v2 -o jsonpath='{.spec.template.spec.containers[0].image}'
+      3. That's not an image reference. Where in the pipeline should rendering have happened?
+
+      Expected Behavior: a fully-rendered image reference; 2/2 Ready; HTTP 200.
+
+      Immediate Remediation Required: Ship the rendered value, commit it, and add a pipeline gate that rejects '{{' in applied manifests.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "search-v2"
+      path: "repo/search-v2"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2109
+
+sim:
+  controllers: []
+  faults:
+    - key: "109-template-leak-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "109-template-leak-incident"
+    severity: "P2"
+    symptom_probes: ["search-v2-http-200", "search-v2-ready"]
+    root_cause_probes: ["search-v2-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "search-v2-http-200"
+      kind: "http"
+      params:
+        url: "http://search-v2.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "search-v2-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "search-v2"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "search-v2-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "search-v2"
+        file: "k8s/app.yaml"
+        must_match: "nginx:1\\.27-alpine"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "InvalidImageName is a PARSE failure — look at the string itself."
+  - "Mustaches in production are a pipeline smell. Fix the value now, the pipeline after."

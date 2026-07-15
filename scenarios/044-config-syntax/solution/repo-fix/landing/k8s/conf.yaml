@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: landing-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / { return 200 'landing ok'; add_header Content-Type text/plain; }
+    }

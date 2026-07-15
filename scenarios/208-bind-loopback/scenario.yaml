@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "208-bind-loopback"
+  title: "Vouchers works in the container, nowhere else"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "'But it works when I exec in and curl localhost!' Yes. That is exactly the bug."
+  tags: ["networking", "bind"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-4948"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Vouchers never Ready — process listening on loopback only"
+    labels: ["bind-address", "loopback", "readiness"]
+    body: |
+      Issue: Vouchers pods run but never pass readiness; the service has no endpoints. The developer insists it works — they exec in and curl 127.0.0.1 successfully.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=vouchers — Running, READY 0/1.
+      2. kubectl exec into a pod: curl 127.0.0.1 → 200. curl the POD IP from another pod → refused.
+      3. The kubelet probes the pod IP, not loopback. What address does the process bind?
+
+      Expected Behavior: process binds 0.0.0.0 (all interfaces); readiness passes; HTTP 200 via the service.
+
+      Immediate Remediation Required: Fix the listen address in the repo config, restart the deployment, commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "vouchers"
+      path: "repo/vouchers"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/10-app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-conf-fixed.yaml"]
+    restart: ["vouchers"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2208
+
+sim:
+  controllers: []
+  faults:
+    - key: "208-bind-loopback-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "208-bind-loopback-incident"
+    severity: "P2"
+    symptom_probes: ["vouchers-http-200", "vouchers-ready"]
+    root_cause_probes: ["vouchers-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "vouchers-http-200"
+      kind: "http"
+      params:
+        url: "http://vouchers.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "vouchers-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "vouchers"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "vouchers-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "vouchers"
+        file: "k8s/conf.yaml"
+        must_match: "listen 80;"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Works on localhost, refused on the pod IP: that's a bind address, every time."
+  - "The kubelet and the Service both arrive via the pod IP."
+  - "listen on all interfaces; restart to pick up the mounted config."

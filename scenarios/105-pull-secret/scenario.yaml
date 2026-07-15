@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "105-pull-secret"
+  title: "checkout-v3 pilot can't pull from the internal registry"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "The pilot references the internal registry, but the pull credential was never provisioned here."
+  tags: ["release", "registry"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4915"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "checkout-v3 ImagePullBackOff — registry credential missing in namespace"
+    labels: ["release", "registry", "imagepullsecrets"]
+    body: |
+      Issue: The checkout-v3 pilot deployment can't start: ImagePullBackOff pulling from registry.internal.acme. The referenced pull secret doesn't exist in this namespace — and platform says that registry is being decommissioned anyway.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=checkout-v3 — ImagePullBackOff / ErrImagePull.
+      2. kubectl describe pod — read both errors: the pull failure AND the missing secret event.
+      3. kubectl get secret internal-registry-cred — does it exist here at all?
+
+      Expected Behavior: the pilot runs from the supported public mirror; 2/2 Ready; HTTP 200.
+
+      Immediate Remediation Required: Repoint the image to the supported mirror (decommission note REL-4890 applies) and drop the dead secret reference; commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "checkout-v3"
+      path: "repo/checkout-v3"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2105
+
+sim:
+  controllers: []
+  faults:
+    - key: "105-pull-secret-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "105-pull-secret-incident"
+    severity: "P2"
+    symptom_probes: ["checkout-v3-http-200", "checkout-v3-ready"]
+    root_cause_probes: ["checkout-v3-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "checkout-v3-http-200"
+      kind: "http"
+      params:
+        url: "http://checkout-v3.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "checkout-v3-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "checkout-v3"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "checkout-v3-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "checkout-v3"
+        file: "k8s/app.yaml"
+        must_match: "nginx:1\\.27-alpine"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Two clues in describe: the pull error and a mount/secret event."
+  - "Even with the secret, that registry is going away. What's the supported path?"
+  - "Repoint, clean up the dead reference, commit."

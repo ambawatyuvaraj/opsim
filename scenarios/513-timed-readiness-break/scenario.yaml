@@ -1,0 +1,118 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "513-timed-readiness-break"
+  title: "Sessions drops out of rotation mid-shift — pods Running, 0 endpoints"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A change points readiness at a path the app doesn't serve. Pods stay Running but leave rotation. Fix the probe and codify."
+  tags: ["kubernetes", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-7018"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Sessions serving 0 endpoints mid-shift — readiness started failing on a path the app doesn't serve"
+    labels: ["kubernetes", "readiness", "sim-clock", "no-endpoints"]
+    body: |
+      Issue: Sessions traffic started failing mid-shift. The pods are Running — not crashing — but the Deployment reports 0/2 Ready and the Service has no endpoints. A change moved the readiness path to one the app doesn't serve.
+
+      Environment: Acme Retail primary cluster, namespace default; sessions.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=sessions -w — Running but READY drops to 0/1.
+      2. kubectl describe pod — readiness failing with 404 on a path; which path, and does the app serve it?
+      3. Point readiness back at a served path and codify.
+
+      Expected Behavior: readiness passes on a real endpoint, 2/2 Ready, endpoints populated, HTTP 200; codified.
+
+      Immediate Remediation Required: Fix the readiness path and commit it.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "sessions"
+      path: "repo/sessions"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7513
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ApplyManifest"
+        at_sim_h: 0.03
+        params:
+          manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: sessions\n  namespace: default\n  labels: { app: sessions }\nspec:\n  replicas: 2\n  selector:\n    matchLabels: { app: sessions }\n  template:\n    metadata:\n      labels: { app: sessions }\n    spec:\n      containers:\n        - name: sessions\n          image: nginx:1.27-alpine\n          ports: [{ containerPort: 80 }]\n          readinessProbe:\n            httpGet: { path: \"/alive\", port: 80 }\n            initialDelaySeconds: 2\n            periodSeconds: 3\n            failureThreshold: 2\n          resources:\n            requests: { cpu: \"25m\", memory: \"32Mi\" }\n            limits: { cpu: \"200m\", memory: \"128Mi\" }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: sessions\n  namespace: default\n  labels: { app: sessions }\nspec:\n  selector: { app: sessions }\n  ports:\n    - { name: http, port: 80, targetPort: 80, protocol: TCP }\n  type: ClusterIP\n"
+          revert_manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: sessions\n  namespace: default\n  labels: { app: sessions }\nspec:\n  replicas: 2\n  selector:\n    matchLabels: { app: sessions }\n  template:\n    metadata:\n      labels: { app: sessions }\n    spec:\n      containers:\n        - name: sessions\n          image: nginx:1.27-alpine\n          ports: [{ containerPort: 80 }]\n          readinessProbe:\n            httpGet: { path: \"/\", port: 80 }\n            initialDelaySeconds: 2\n            periodSeconds: 3\n            failureThreshold: 2\n          resources:\n            requests: { cpu: \"25m\", memory: \"32Mi\" }\n            limits: { cpu: \"200m\", memory: \"128Mi\" }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: sessions\n  namespace: default\n  labels: { app: sessions }\nspec:\n  selector: { app: sessions }\n  ports:\n    - { name: http, port: 80, targetPort: 80, protocol: TCP }\n  type: ClusterIP\n"
+  faults:
+    - key: "513-timed-readiness-break-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "513-timed-readiness-break-incident"
+    severity: "P1"
+    symptom_probes: ["sessions-http-200", "sessions-ready"]
+    root_cause_probes: ["sessions-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "sessions-http-200"
+      kind: "http"
+      params:
+        url: "http://sessions.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "sessions-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "sessions"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "sessions-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "sessions"
+        file: "k8s/app.yaml"
+        must_match: "pinned OPS-7018"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    reliability_over_time: 0.1
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Running != Ready. What gate decides Ready? Watch it drop with -w."
+  - "describe: readiness 404 on a path the app doesn't serve. Align it with reality."
+  - "Pin the readiness path in the repo so a reconcile can't re-break it."

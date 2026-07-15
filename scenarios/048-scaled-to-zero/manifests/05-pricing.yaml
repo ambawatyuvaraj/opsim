@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pricing
+  namespace: default
+  labels: { app: pricing }
+spec:
+  replicas: 0
+  selector:
+    matchLabels: { app: pricing }
+  template:
+    metadata:
+      labels: { app: pricing }
+    spec:
+      containers:
+        - name: pricing
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pricing
+  namespace: default
+  labels: { app: pricing }
+spec:
+  selector: { app: pricing }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

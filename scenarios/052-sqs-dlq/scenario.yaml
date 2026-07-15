@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "052-sqs-dlq"
+  title: "Stand up the order-events queue with a dead-letter queue"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "Real queues with a real redrive policy — poison messages park in the DLQ instead of looping forever."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-411"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-411: Provision SQS order-events queue with DLQ and redrive policy (maxReceive 5)"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want the order-events SQS queue provisioned with a dead-letter queue and redrive policy,
+      So that poison messages stop blocking consumers and are quarantined for inspection.
+
+      Workspace: the `queue-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Queue `acme-order-events` exists with VisibilityTimeout 60.
+      - DLQ `acme-order-events-dlq` exists with 14-day retention.
+      - Redrive policy on the main queue targets the DLQ with maxReceiveCount 5.
+      - Module pushed (outputs: both queue URLs).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "queue-infra"
+      path: "repo/queue-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3052
+
+sim:
+  controllers: []
+  faults:
+    - key: "052-sqs-dlq-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "052-sqs-dlq-incident"
+    severity: "P2"
+    symptom_probes: ["queue-exists", "dlq-redrive"]
+    root_cause_probes: ["queue-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "queue-exists"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws sqs get-queue-url --queue-name acme-order-events --output text | grep -q order-events"
+        timeout_s: 20
+        retries: 2
+    - id: "dlq-redrive"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws sqs get-queue-attributes --queue-url $(aws sqs get-queue-url --queue-name acme-order-events --output text) --attribute-names RedrivePolicy --output json | grep -q maxReceiveCount"
+        timeout_s: 20
+        retries: 2
+    - id: "queue-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "queue-infra"
+        file: "main.tf"
+        must_match: "redrive_policy[\\s\\S]*maxReceiveCount\\s*=\\s*5"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Create the DLQ FIRST — the main queue's redrive policy references its ARN."
+  - "redrive_policy is a JSON string; jsonencode keeps it honest."
+  - "Verify with get-queue-attributes — the policy should echo back."

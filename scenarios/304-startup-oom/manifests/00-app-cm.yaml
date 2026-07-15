@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: thumbnails-app
+  namespace: default
+data:
+  app.py: |
+    import http.server
+    # image pipeline warms a ~48MiB decode buffer at boot — by design
+    WARM = bytearray(48 * 1024 * 1024)
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b"thumbnails ok\n"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a): pass
+    http.server.ThreadingHTTPServer(("", 8080), H).serve_forever()

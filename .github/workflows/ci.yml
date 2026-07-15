@@ -1,0 +1,75 @@
+# CI per TESTING.md §5: unit + lint on every push; integration + the scenario
+# acceptance canaries on PR/nightly (needs Docker + Kind — ubuntu runners have
+# Docker; kind is installed on the fly).
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *" # nightly acceptance sweep
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Go unit tests
+        working-directory: backend
+        run: go test ./...
+      - name: Go lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v2.6.2
+          working-directory: backend
+      - name: Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run -s typecheck
+          npm run -s test
+          npm run -s lint
+          npm run -s build
+
+  acceptance:
+    # The canary suite (TESTING §4): a broken canary blocks merge.
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+          cache-dependency-path: backend/go.sum
+      - name: Install kind + kubectl
+        run: |
+          go install sigs.k8s.io/kind@v0.24.0
+          curl -fsSLo kubectl "https://dl.k8s.io/release/v1.30.4/bin/linux/amd64/kubectl"
+          sudo install kubectl /usr/local/bin/kubectl
+      - name: Start platform stack
+        run: |
+          docker compose --profile images build
+          docker compose up -d --build
+          for i in $(seq 1 60); do
+            unhealthy=$(docker compose ps --format '{{.Service}} {{.Health}}' | grep -cv healthy || true)
+            [ "$unhealthy" -eq 0 ] && break; sleep 2
+          done
+          docker compose ps
+      - name: Scenario acceptance suite
+        working-directory: backend
+        env:
+          PATH: ${{ env.PATH }}:/home/runner/go/bin
+        run: go test -tags integration -v -timeout 110m ./internal/session/
+      - name: Teardown
+        if: always()
+        run: docker compose down -v

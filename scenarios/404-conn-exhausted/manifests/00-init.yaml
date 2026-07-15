@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ordersdb-init
+  namespace: default
+data:
+  01-roles.sql: |
+    CREATE ROLE app_user LOGIN PASSWORD 'app-pass' NOSUPERUSER;
+    GRANT CONNECT ON DATABASE orders TO app_user;

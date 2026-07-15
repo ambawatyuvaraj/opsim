@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: storelocator-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / {
+        proxy_pass http://geo.default.svc.cluster.local:8443/;
+        proxy_connect_timeout 2s;
+      }
+      location /healthz { return 200 'ok'; }
+    }

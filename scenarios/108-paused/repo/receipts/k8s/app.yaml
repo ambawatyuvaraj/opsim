@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: receipts
+  namespace: default
+  labels: { app: receipts }
+spec:
+  paused: true
+  replicas: 2
+  selector:
+    matchLabels: { app: receipts }
+  template:
+    metadata:
+      labels: { app: receipts }
+    spec:
+      containers:
+        - name: receipts
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: receipts
+  namespace: default
+  labels: { app: receipts }
+spec:
+  selector: { app: receipts }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

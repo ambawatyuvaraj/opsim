@@ -1,0 +1,141 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "040-incident-storm"
+  title: "Black Friday eve: everything is on fire"
+  level: staff
+  roles: ["devops", "sre"]
+  estimated_minutes: 60
+  summary: "Two unrelated production fires at once, a tight SLO, and an exec asking for minute-by-minute updates. Triage, fix, keep the budget."
+  tags: ["kubernetes", "triage", "multi-fault", "slo"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-5401"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "SEV1 bridge: checkout-v2 crashlooping AND recommendations 502 — Black Friday eve"
+    labels: ["sev1", "multi-fault", "triage", "black-friday", "production-issue"]
+    body: |
+      Issue: Two simultaneous production failures the night before Black Friday.
+      A SEV1 bridge is open and an exec is asking for minute-by-minute updates.
+
+        FIRE 1 — checkout-v2 pods are in CrashLoopBackOff since the 21:40 deploy.
+        FIRE 2 — the recommendations strip 502s on every page since roughly the same
+                 window. Recs pods report healthy.
+
+      Environment: production cluster (Acme Retail primary), namespace default.
+      Traffic doubles at 00:00. Quarterly error budget is nearly exhausted — every
+      minute of checkout downtime is money.
+
+      Steps to Reproduce / Logs:
+      1. Triage first: which fire burns revenue faster? Work that one.
+      2. checkout-v2: kubectl logs --previous — a startup check is failing on
+         configuration. Compare the env reference against the ConfigMap keys.
+      3. recs: pods Ready but kubectl get endpoints recs is empty — the Service
+         selects nothing.
+
+      Expected Behavior: both services serving HTTP 200 with all replicas Ready
+      before the traffic doubles; both fixes committed to the platform repo, not
+      just hot-patched.
+
+      Immediate Remediation Required: restore both paths, watch the error-budget
+      dimension on the outcome vector, and keep the fixes in version control — the
+      post-incident review WILL check.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "platform"
+      path: "repo/platform"
+  apply:
+    - "manifests/00-cm.yaml"
+    - "manifests/05-checkoutv2.yaml"
+    - "manifests/10-recs.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1040
+
+sim:
+  controllers: []
+  faults:
+    - key: "040-incident-storm-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "040-incident-storm-incident"
+    severity: "P1"
+    symptom_probes: ["checkoutv2-200", "checkoutv2-ready", "recs-200"]
+    root_cause_probes: ["storm-fixes-in-repo", "storm-recs-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "checkoutv2-200"
+      kind: "http"
+      params:
+        url: "http://checkoutv2.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "checkoutv2-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "checkoutv2"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "recs-200"
+      kind: "http"
+      params:
+        url: "http://recs.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "storm-fixes-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "platform"
+        file: "k8s/checkoutv2.yaml"
+        must_match: "key:\\s*MODE\\b"
+    - id: "storm-recs-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "platform"
+        file: "k8s/recs.yaml"
+        must_match: "selector:\\s*\\{\\s*app:\\s*recs\\s*\\}"
+  weights:
+    availability: 0.2
+    mttr: 0.1
+    error_budget_burn: 0.25
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.2
+
+hints:
+  - "Two fires. Which one burns revenue faster? Triage before typing."
+  - "Checkout-v2: read the previous logs — a startup check is failing on config."
+  - "Recommendations: pods fine, service dead. Check the endpoints object."
+  - "Both fixes are one-liners — the staff-level part is fixing them IN THE REPO under pressure without breaking anything else."
+  - "Watch the outcome vector: the budget dimension is the one the exec sees."

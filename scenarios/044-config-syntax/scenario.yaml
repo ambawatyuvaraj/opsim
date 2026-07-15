@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "044-config-syntax"
+  title: "Landing page down after a one-line config edit"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "Someone hand-edited the nginx ConfigMap in a hurry. The container has opinions about semicolons."
+  tags: ["nginx", "configmap"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4961"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Landing pods crash on start — config parse failure after hotfix"
+    labels: ["nginx", "configmap", "syntax"]
+    body: |
+      Issue: The landing page went down minutes after a 'trivial' config hotfix (change #7970). Containers exit at startup.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=landing — CrashLoopBackOff.
+      2. kubectl logs <pod> --previous — nginx reports the file, line, and reason.
+      3. Read the ConfigMap exactly as the container sees it.
+
+      Expected Behavior: nginx parses its config, pods 2/2 Ready, / returns 200.
+
+      Immediate Remediation Required: Fix the config in the repo (the source of truth), re-apply, restart the deployment.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "landing"
+      path: "repo/landing"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/10-app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-conf-fixed.yaml"]
+    restart: ["landing"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2044
+
+sim:
+  controllers: []
+  faults:
+    - key: "044-config-syntax-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "044-config-syntax-incident"
+    severity: "P2"
+    symptom_probes: ["landing-http-200", "landing-ready"]
+    root_cause_probes: ["landing-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "landing-http-200"
+      kind: "http"
+      params:
+        url: "http://landing.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "landing-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "landing"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "landing-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "landing"
+        file: "k8s/conf.yaml"
+        must_match: "listen 80;"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "nginx tells you the exact line it choked on — in the previous logs."
+  - "One missing character. Fix it in the repo, not just live."
+  - "Mounted ConfigMaps don't restart pods: roll the deployment after applying."

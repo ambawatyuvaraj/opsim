@@ -1,0 +1,14 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: backup-manual
+  namespace: default
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: dump
+          image: postgres:16-alpine
+          command: ["sh", "-c", "PGPASSWORD=acme-db-local pg_dump -h ordersdb.default.svc.cluster.local -U postgres -d orders -f /tmp/orders.sql && echo BACKUP_OK && wc -c /tmp/orders.sql"]

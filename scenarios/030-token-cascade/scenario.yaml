@@ -1,0 +1,123 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "030-token-cascade"
+  title: "Third-party sellers report intermittent 403s"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 45
+  summary: "Sellers get 403s from the partner gateway. Both services involved say they're healthy. Nobody changed 'anything'."
+  tags: ["kubernetes", "auth", "rotation", "multi-service"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "SEC"
+    name: "Security Operations"
+  ticket:
+    key: "SEC-5301"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Partner gateway rejecting sellers with 403 — suspected rotation fallout"
+    labels: ["auth", "token-rotation", "multi-service", "production-issue"]
+    body: |
+      Issue: Third-party sellers receive intermittent-then-constant 403 Forbidden
+      from the partner gateway. Revenue-impacting. Gateway team says "we just proxy";
+      inventory team says "we're healthy". Security completed a service-token
+      rotation program last week.
+
+      Environment: Acme Retail primary cluster; gateway → inventory internal call
+      path secured by an X-Internal-Token header.
+
+      Steps to Reproduce / Logs:
+      1. curl http://gateway.default.svc.cluster.local/ → 403.
+      2. curl inventory directly from inside the cluster WITHOUT the header → 403;
+         with the CURRENT token → 200. Whose 403 is the partner actually seeing?
+      3. Read the gateway's nginx config (k8s/gw-conf.yaml): which token does it
+         still present?
+
+      Expected Behavior: gateway forwards partner calls with the current internal
+      token; inventory returns 200; sellers unblocked.
+
+      Immediate Remediation Required: align the gateway's token with the rotated
+      value, restart the gateway, codify in the repo, and file a gap against the
+      rotation program — it updated the enforcer but not the caller.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "gateway"
+      path: "repo/gateway"
+  apply:
+    - "manifests/00-inv-conf.yaml"
+    - "manifests/05-inventory.yaml"
+    - "manifests/10-gw-conf.yaml"
+    - "manifests/15-gateway.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1030
+
+sim:
+  controllers: []
+  faults:
+    - key: "030-token-cascade-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "030-token-cascade-incident"
+    severity: "P1"
+    symptom_probes: ["gateway-200"]
+    root_cause_probes: ["gateway-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "gateway-200"
+      kind: "http"
+      params:
+        url: "http://gateway.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "gateway-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "gateway"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "gateway-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "gateway"
+        file: "k8s/gw-conf.yaml"
+        must_match: "tok-2025-q4-current"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.2
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.2
+
+hints:
+  - "Reproduce first: curl the gateway path a partner uses. Whose status code is that, really?"
+  - "Trace the hop: curl inventory directly from inside the cluster — with and without the header the gateway sends."
+  - "Inventory enforces an internal token. Which token does the gateway present, and which does inventory expect?"
+  - "The rotation program updated one side. Align the gateway's token, restart it, and codify in the repo."

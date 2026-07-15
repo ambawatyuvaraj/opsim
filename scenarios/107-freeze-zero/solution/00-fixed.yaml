@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wishlist
+  namespace: default
+  labels: { app: wishlist }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: wishlist }
+  template:
+    metadata:
+      labels: { app: wishlist }
+    spec:
+      containers:
+        - name: wishlist
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }

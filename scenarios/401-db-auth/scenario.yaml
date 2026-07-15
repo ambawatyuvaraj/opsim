@@ -1,0 +1,117 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "401-db-auth"
+  title: "Orders API stuck since the credential 'sync' — password auth failed"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "Someone hand-typed a password into a Secret during the vault sync. One character off."
+  tags: ["postgres", "secrets"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4919"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Orders API init blocked — database rejects the synced credential"
+    labels: ["postgres", "secrets", "authentication"]
+    body: |
+      Issue: Orders API pods never leave Init: the DB connection check loops on 'password authentication failed'. The credential Secret was 'synced from vault' by hand during Friday's change window.
+
+      Environment: Acme Retail primary cluster; app orders-api → postgres ordersdb, secret orders-db-cred.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=orders-api — Init:0/1 forever.
+      2. kubectl logs <pod> -c db-connect-check — auth failure against ordersdb.
+      3. kubectl exec into ordersdb: psql with the DB's OWN password works. So the DB is fine — the Secret isn't.
+      4. Compare the Secret's value with the database's actual credential source.
+
+      Expected Behavior: app authenticates, init completes, pods Ready, HTTP 200.
+
+      Immediate Remediation Required: Fix the Secret (and restart the app so pods re-read it), commit the corrected manifest, and file for REAL vault sync automation — hands can't type.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "orders-api"
+      path: "repo/orders-api"
+  apply:
+    - "manifests/00-secret.yaml"
+    - "manifests/05-db.yaml"
+    - "manifests/10-app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-secret-fixed.yaml"]
+    restart: ["orders-api"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2401
+
+sim:
+  controllers: []
+  faults:
+    - key: "401-db-auth-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "401-db-auth-incident"
+    severity: "P1"
+    symptom_probes: ["orders-api-http-200", "orders-api-ready"]
+    root_cause_probes: ["orders-api-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "orders-api-http-200"
+      kind: "http"
+      params:
+        url: "http://orders-api.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "orders-api-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "orders-api"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "orders-api-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "orders-api"
+        file: "k8s/secret.yaml"
+        must_match: "acme-db-local\"?\\s*$"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "The init container's logs name the exact failure class: authentication."
+  - "Test the DB with its own credential from inside the DB pod — isolate which side is wrong."
+  - "Diff the secret against the canonical value character by character. Then automate the sync."

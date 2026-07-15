@@ -1,0 +1,62 @@
+# The payments gateway: real nginx terminating real TLS with the secret above.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: payments-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 443 ssl;
+      server_name payments.default.svc.cluster.local;
+      ssl_certificate     /etc/payments/tls/tls.crt;
+      ssl_certificate_key /etc/payments/tls/tls.key;
+      location / { return 200 'payments gateway ok\n'; add_header Content-Type text/plain; }
+      location /healthz { return 200 'ok'; add_header Content-Type text/plain; }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: payments
+  namespace: default
+  labels: { app: payments }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: payments }
+  template:
+    metadata:
+      labels: { app: payments }
+    spec:
+      containers:
+        - name: payments
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 443 }]
+          volumeMounts:
+            - { name: tls, mountPath: /etc/payments/tls, readOnly: true }
+            - { name: conf, mountPath: /etc/nginx/conf.d, readOnly: true }
+          readinessProbe:
+            tcpSocket: { port: 443 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "64Mi" }
+      volumes:
+        - name: tls
+          secret: { secretName: payments-tls }
+        - name: conf
+          configMap: { name: payments-nginx }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payments
+  namespace: default
+  labels: { app: payments }
+spec:
+  selector: { app: payments }
+  ports:
+    - { name: https, port: 443, targetPort: 443 }
+  type: ClusterIP

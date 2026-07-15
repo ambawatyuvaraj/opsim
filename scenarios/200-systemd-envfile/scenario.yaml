@@ -1,0 +1,99 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "200-systemd-envfile"
+  title: "acme-web service won't start after the config move"
+  level: junior
+  roles: ["devops", "sre", "sysadmin"]
+  estimated_minutes: 25
+  summary: "A real systemd service on a real Debian box. It refuses to start; journalctl says exactly why."
+  tags: ["linux", "systemd"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-6001"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "acme-web.service fails to start — unit references a missing EnvironmentFile"
+    labels: ["linux", "systemd", "service", "production-issue"]
+    body: |
+      Issue: The acme-web service is down on host acme-host and won't start. It was working before last night's config reorganization, which moved environment files around.
+
+      Environment: acme-host (Debian 12, systemd); service acme-web.service, listens on 127.0.0.1:8080.
+
+      Steps to Reproduce / Logs:
+      1. systemctl status acme-web — failed. Read the result and the condition.
+      2. journalctl -u acme-web -n 30 — the exact reason is here (an EnvironmentFile it cannot read).
+      3. systemctl cat acme-web — see what file the unit expects; ls where it should be.
+
+      Expected Behavior: acme-web is active (running) and serving HTTP 200 on 127.0.0.1:8080; it survives a reboot (enabled).
+
+      Immediate Remediation Required: Provide the missing environment file with the required values, start + enable the service, verify.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  host: true
+  host_setup: "setup.sh"
+  observability: []
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 6200
+
+sim:
+  controllers: []
+  faults:
+    - key: "200-systemd-envfile-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "200-systemd-envfile-incident"
+    severity: "P1"
+    symptom_probes: ["acme-active", "acme-http"]
+    root_cause_probes: ["acme-enabled"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "acme-active"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "systemctl is-active acme-web | grep -q '^active$'"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "acme-http"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "curl -fsS --max-time 3 http://127.0.0.1:8080/ | grep -q ok"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "acme-enabled"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "systemctl is-enabled acme-web | grep -q '^enabled$'"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.4
+
+hints:
+  - "Reproduce the failure first, then read the system's own logs (journalctl / syslog) — they name the cause."
+  - "Fix the root cause, not just the symptom, and make it survive a restart."
+  - "Verify the fix the way the ticket asks (service active AND the check passes)."

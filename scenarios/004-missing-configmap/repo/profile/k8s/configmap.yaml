@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: profile-config
+  namespace: default
+data:
+  PROFILE_MODE: "standard"

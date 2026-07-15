@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "058-kinesis-stream"
+  title: "Provision the clickstream Kinesis stream"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "The personalization team needs a real stream with sized capacity and a retention window that survives weekend incidents."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-417"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-417: Create acme-clickstream Kinesis stream — 2 shards, 48h retention"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want the clickstream Kinesis stream with 2 shards and 48-hour retention,
+      So that personalization consumes real-time events and weekend replays are possible.
+
+      Workspace: the `streaming-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Stream `acme-clickstream` ACTIVE with exactly 2 shards (PROVISIONED mode).
+      - Retention period 48 hours.
+      - Tagged domain=personalization.
+      - Module pushed (outputs: stream arn).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "streaming-infra"
+      path: "repo/streaming-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3058
+
+sim:
+  controllers: []
+  faults:
+    - key: "058-kinesis-stream-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "058-kinesis-stream-incident"
+    severity: "P2"
+    symptom_probes: ["stream-shards", "stream-retention"]
+    root_cause_probes: ["streaming-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "stream-shards"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws kinesis describe-stream-summary --stream-name acme-clickstream --output json | grep -q '\"OpenShardCount\": 2'"
+        timeout_s: 20
+        retries: 2
+    - id: "stream-retention"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws kinesis describe-stream-summary --stream-name acme-clickstream --output json | grep -q '\"RetentionPeriodHours\": 48'"
+        timeout_s: 20
+        retries: 2
+    - id: "streaming-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "streaming-infra"
+        file: "main.tf"
+        must_match: "retention_period\\s*=\\s*48"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "shard_count only applies in PROVISIONED mode — say so explicitly."
+  - "Retention is HOURS here (24-8760). 48 = weekend-proof."
+  - "describe-stream-summary is the cheap verification call."

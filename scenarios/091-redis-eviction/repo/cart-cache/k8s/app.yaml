@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cart-cache
+  namespace: default
+  labels: { app: cart-cache }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: cart-cache }
+  template:
+    metadata:
+      labels: { app: cart-cache }
+    spec:
+      containers:
+        - name: cart-cache
+          image: redis:7-alpine
+          command: ["redis-server", "--maxmemory", "3mb", "--maxmemory-policy", "noeviction"]
+          ports: [{ containerPort: 6379 }]
+          resources:
+            requests: { cpu: "25m", memory: "48Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+          readinessProbe:
+            tcpSocket: { port: 6379 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cart-cache
+  namespace: default
+  labels: { app: cart-cache }
+spec:
+  selector: { app: cart-cache }
+  ports:
+    - { name: http, port: 80, targetPort: 6379, protocol: TCP }
+  type: ClusterIP

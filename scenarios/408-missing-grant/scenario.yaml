@@ -1,0 +1,112 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "408-missing-grant"
+  title: "Read-only consumers get 'permission denied for table products'"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "Least-privilege done half-way: the read-only role exists, owns nothing, and can read nothing."
+  tags: ["postgres", "grants"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4969"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "catalog_ro role can log in but cannot read — schema shipped without grants"
+    labels: ["postgres", "grants", "least-privilege"]
+    body: |
+      Issue: The pricing team's read-only integration fails: permission denied for table products. The catalog_ro role authenticates fine — the schema bootstrap created the role and the tables but never granted SELECT.
+
+      Environment: Acme Retail primary cluster; catalogdb, role catalog_ro.
+
+      Steps to Reproduce / Logs:
+      1. From the DB pod: PGPASSWORD=ro-pass psql -h 127.0.0.1 -U catalog_ro -d catalog -c 'select * from products' — permission denied.
+      2. As postgres: \\dp products — read the access privileges column. Empty for catalog_ro.
+      3. Read the bootstrap SQL in the repo: role ✓, table ✓, GRANT … ?
+
+      Expected Behavior: catalog_ro can SELECT from products (and only SELECT); integration green.
+
+      Immediate Remediation Required: Add the GRANT to the bootstrap SQL (fix the SOURCE), re-roll to re-bootstrap, verify as the ro role, push.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "catalogdb"
+      path: "repo/catalogdb"
+  apply:
+    - "manifests/00-init.yaml"
+    - "manifests/10-db.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2408
+
+sim:
+  controllers: []
+  faults:
+    - key: "408-missing-grant-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "408-missing-grant-incident"
+    severity: "P2"
+    symptom_probes: ["ro-can-select"]
+    root_cause_probes: ["catalogdb-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "ro-can-select"
+      kind: "exec"
+      params:
+        namespace: "default"
+        pod_selector: "app=catalogdb"
+        command: "PGPASSWORD=ro-pass psql -h 127.0.0.1 -U catalog_ro -d catalog -tAc \"select count(*) from products\""
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+        output_match: "^2$"
+    - id: "catalogdb-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "catalogdb"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "catalogdb-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "catalogdb"
+        file: "sql/01-schema.sql"
+        must_match: "GRANT SELECT ON products TO catalog_ro"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "Login works, SELECT doesn't: that's grants, not auth."
+  - "\\dp shows the ACLs. An empty column is your answer."
+  - "Fix the bootstrap SQL, not the live DB — replayability is the point."

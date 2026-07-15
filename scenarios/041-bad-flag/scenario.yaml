@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "041-bad-flag"
+  title: "Session service dies instantly after 'performance tuning'"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "A tuning change added a flag the binary does not accept. Containers exit before serving a byte."
+  tags: ["kubernetes", "crashloopbackoff"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4941"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Session service CrashLoopBackOff — exits immediately on start"
+    labels: ["kubernetes", "crashloopbackoff", "container-args"]
+    body: |
+      Issue: The session service crash-loops since change #7952 ('nginx perf tuning'). Containers exit within a second of starting.
+
+      Environment: Acme Retail primary cluster, namespace default, service session-svc:80.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=session-svc — CrashLoopBackOff, restarts climbing.
+      2. kubectl logs <pod> --previous — the binary rejects how it was invoked. Read the first line.
+      3. Compare the container command against the flags this nginx build actually supports.
+
+      Expected Behavior: pods Ready 2/2 and serving HTTP 200; container command valid for the shipped binary.
+
+      Immediate Remediation Required: Restore a valid startup command, roll out, and commit the corrected manifest.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "session-svc"
+      path: "repo/session-svc"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2041
+
+sim:
+  controllers: []
+  faults:
+    - key: "041-bad-flag-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "041-bad-flag-incident"
+    severity: "P2"
+    symptom_probes: ["session-svc-http-200", "session-svc-ready"]
+    root_cause_probes: ["session-svc-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "session-svc-http-200"
+      kind: "http"
+      params:
+        url: "http://session-svc.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "session-svc-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "session-svc"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "session-svc-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "session-svc"
+        file: "k8s/app.yaml"
+        must_match: "command: \\[\"nginx\", \"-g\""
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Restarts with exit code ≠ 0 in under a second: the process never came up. What did it print?"
+  - "kubectl logs --previous shows the binary complaining about its invocation."
+  - "The tuning change added a flag this nginx doesn't accept. Fix the command, redeploy, commit."

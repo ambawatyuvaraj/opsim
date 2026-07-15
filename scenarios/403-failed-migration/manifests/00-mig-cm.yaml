@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orders-migrations
+  namespace: default
+data:
+  0002_add_refunds.sql: |
+    CREATE TABEL refunds (
+      id SERIAL PRIMARY KEY,
+      order_id INT NOT NULL,
+      amount_cents INT NOT NULL
+    );
+    INSERT INTO schema_migrations (version) VALUES ('0002');

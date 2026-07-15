@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkoutv2-config
+  namespace: default
+data:
+  MODE: "production"

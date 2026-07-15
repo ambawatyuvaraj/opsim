@@ -1,0 +1,119 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "001-checkout-crashloop"
+  title: "Checkout is down"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "Checkout pods are crash-looping after a bad config rollout. Find why and restore service."
+  tags: ["kubernetes", "crashloopbackoff", "configmap", "rollout"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4821"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Checkout down for all users — pods crash-looping after config rollout"
+    labels: ["production-issue", "kubernetes", "crashloopbackoff", "configmap"]
+    body: |
+      Issue: Checkout is failing for ALL users since ~13:41 UTC. Orders are not
+      going through; revenue impact is live and support queues are filling.
+      A deploy went out shortly before onset (change #7688).
+
+      Environment: Acme Retail primary cluster, namespace default, service checkout:80.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -n default — checkout pods restart-looping (CrashLoopBackOff).
+      2. kubectl describe pod <pod-name> — Last State: Terminated, Exit Code 1.
+      3. kubectl logs <pod-name> --previous — the container prints a FATAL config
+         error before dying. Read it word for word.
+      4. Compare the Deployment's env references against the keys that actually
+         exist in the checkout-config ConfigMap.
+
+      Expected Behavior: 2/2 replicas Ready; in-cluster GET / returns HTTP 200;
+      config reference and ConfigMap keys agree.
+
+      Immediate Remediation Required: restore service, then commit the corrected
+      manifest to the checkout repo — the fix must survive the next rollout.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []                                  # uses stock nginx; no scenario image to build
+  repos:
+    - name: "checkout"
+      path: "repo/checkout"                   # seeded into Gitea as a real repo (the deployable source)
+  apply:
+    - "manifests/checkout.yaml"               # applied at t0 in the BROKEN state
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"                  # narrative only; sim-time is logical ns from here
+  slow_during_incident: true
+  seed: 42
+
+sim:
+  controllers: []                             # Intern scenario: broken state is static in manifests/
+  faults:
+    - key: "bad-config-rollout"
+      injector: "static-manifest"             # no runtime injection; the breakage is the applied YAML
+  consequences: []                            # no time-delayed consequences at this level
+
+incidents:
+  - key: "checkout-down"
+    severity: "P1"
+    symptom_probes: ["checkout-http-200", "checkout-replicas-ready"]
+    root_cause_probes: ["checkout-fix-in-repo"]
+    recurrence:
+      delay_sim: null                         # does not recur
+
+evaluation:
+  probes:
+    - id: "checkout-http-200"
+      kind: "http"
+      # Executed from INSIDE the cluster against the ClusterIP Service (probe impl: PLUGIN_SDK §4).
+      params:
+        url: "http://checkout.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 5
+        retries: 6
+        in_cluster: true
+    - id: "checkout-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "checkout"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+    - id: "checkout-fix-in-repo"
+      kind: "repo-check"
+      # Codified-fix signal (SIMULATION_ENGINE §7.4): the corrected config key is present in the
+      # repo HEAD, i.e. the fix was committed, not only hot-patched on the live cluster.
+      # Params per PLUGIN_SDK §4: clone repo HEAD, assert file content matches the regex.
+      params:
+        repo: "checkout"
+        file: "k8s/deployment.yaml"
+        must_match: "key:\\s*MODE"
+  weights:
+    availability: 0.5
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.1
+
+hints:
+  - "Start broad. Which pods are not Ready? Try `kubectl get pods` in the default namespace."
+  - "The checkout pod keeps restarting. Look closer: `kubectl describe pod <name>` and check the last state / exit reason."
+  - "Read what the container prints before it dies: `kubectl logs <name> --previous`. It's failing a startup check."
+  - "The container needs an environment value that isn't arriving. Compare the Deployment's env (`configMapKeyRef`) against the actual keys in the ConfigMap (`kubectl get configmap checkout-config -o yaml`)."
+  - "The last rollout referenced the wrong ConfigMap key. Point the env at the key that actually exists, then let the Deployment roll out. Commit the fix to the repo so it survives."

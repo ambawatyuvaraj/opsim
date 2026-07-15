@@ -1,0 +1,100 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "203-cron"
+  title: "Nightly cleanup never runs — cron job silent for a week"
+  level: mid
+  roles: ["devops", "sre", "sysadmin"]
+  estimated_minutes: 30
+  summary: "A real cron job that never fires. Diagnose why (bad schedule field + cron not enabled), fix it, prove it runs."
+  tags: ["linux", "cron"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-6021"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "acme cleanup cron not executing — malformed crontab entry, marker never written"
+    labels: ["linux", "cron", "scheduling"]
+    body: |
+      Issue: The nightly acme cleanup hasn't run for a week — its marker file /var/lib/acme/last-cleanup is stale. The crontab entry looks 'fine' at a glance. cron may also not be running.
+
+      Environment: acme-host (Debian 12); system crontab /etc/cron.d/acme-cleanup writes /var/lib/acme/last-cleanup.
+
+      Steps to Reproduce / Logs:
+      1. cat /etc/cron.d/acme-cleanup — count the fields. A system crontab needs a USER field; a bad schedule silently no-ops.
+      2. systemctl is-active cron — is the daemon even running?
+      3. grep CRON /var/log/syslog — is cron parsing/refusing the file?
+      4. Fix the entry, ensure cron runs, and PROVE it by making it fire.
+
+      Expected Behavior: cron is active, the crontab is valid, and the cleanup marker is freshly written (the job actually ran).
+
+      Immediate Remediation Required: Correct the crontab entry (valid schedule + user field), enable+start cron, and trigger a run to verify.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  host: true
+  host_setup: "setup.sh"
+  observability: []
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 6203
+
+sim:
+  controllers: []
+  faults:
+    - key: "203-cron-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "203-cron-incident"
+    severity: "P2"
+    symptom_probes: ["cleanup-ran"]
+    root_cause_probes: ["cron-active", "crontab-valid"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "cron-active"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "systemctl is-active cron | grep -q '^active$'"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "crontab-valid"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "grep -qE '^[*0-9/,-]+ +[*0-9/,-]+ +[*0-9/,-]+ +[*0-9/,-]+ +[*0-9/,-]+ +(root|[a-z]+) ' /etc/cron.d/acme-cleanup"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "cleanup-ran"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "test -s /var/lib/acme/last-cleanup"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.4
+
+hints:
+  - "Reproduce the failure first, then read the system's own logs (journalctl / syslog) — they name the cause."
+  - "Fix the root cause, not just the symptom, and make it survive a restart."
+  - "Verify the fix the way the ticket asks (service active AND the check passes)."

@@ -1,0 +1,100 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "201-disk-full"
+  title: "Root filesystem 100% full — find the culprit"
+  level: junior
+  roles: ["devops", "sre", "sysadmin"]
+  estimated_minutes: 25
+  summary: "A real disk-full on a real box. df says full; du finds the culprit; clear it and stop it recurring."
+  tags: ["linux", "disk"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-6008"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "acme-host / filesystem full — writes failing, service degraded"
+    labels: ["linux", "disk", "df", "du", "production-issue"]
+    body: |
+      Issue: Host acme-host is out of disk. Applications can't write; logs show 'No space left on device'. A large file appeared under /var/log/acme and is the culprit.
+
+      Environment: acme-host (Debian 12).
+
+      Steps to Reproduce / Logs:
+      1. df -h / — usage at the ceiling.
+      2. du -xh / 2>/dev/null | sort -rh | head — walk down to the biggest offender.
+      3. It's a runaway file under /var/log/acme. Confirm with ls -lh, then clear it.
+      4. Ask WHY it grew unbounded — no rotation. Fix that too.
+
+      Expected Behavior: the culprit cleared, the filesystem has healthy headroom, and rotation is configured so it can't refill.
+
+      Immediate Remediation Required: Truncate/remove the runaway file and add a logrotate policy for /var/log/acme.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  host: true
+  host_setup: "setup.sh"
+  observability: []
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 6201
+
+sim:
+  controllers: []
+  faults:
+    - key: "201-disk-full-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "201-disk-full-incident"
+    severity: "P1"
+    symptom_probes: ["disk-headroom", "culprit-gone"]
+    root_cause_probes: ["rotation-set"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "disk-headroom"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "test $(df --output=pcent / | tail -1 | tr -dc '0-9') -lt 80"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "culprit-gone"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "test ! -e /var/log/acme/debug.log -o ! -s /var/log/acme/debug.log"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+    - id: "rotation-set"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "test -f /etc/logrotate.d/acme"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.4
+
+hints:
+  - "Reproduce the failure first, then read the system's own logs (journalctl / syslog) — they name the cause."
+  - "Fix the root cause, not just the symptom, and make it survive a restart."
+  - "Verify the fix the way the ticket asks (service active AND the check passes)."

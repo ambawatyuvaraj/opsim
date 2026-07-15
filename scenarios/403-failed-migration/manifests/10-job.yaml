@@ -1,0 +1,19 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: orders-migrate-0002
+  namespace: default
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: postgres:16-alpine
+          command: ["sh", "-c", "until pg_isready -h ordersdb.default.svc.cluster.local -U postgres; do sleep 2; done; PGPASSWORD=acme-db-local psql -h ordersdb.default.svc.cluster.local -U postgres -d orders -v ON_ERROR_STOP=1 -c 'CREATE TABLE IF NOT EXISTS schema_migrations (version text primary key)' -f /migrations/0002_add_refunds.sql"]
+          volumeMounts:
+            - { name: mig, mountPath: /migrations }
+      volumes:
+        - name: mig
+          configMap: { name: orders-migrations }

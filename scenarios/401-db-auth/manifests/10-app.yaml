@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders-api
+  namespace: default
+  labels: { app: orders-api }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: orders-api }
+  template:
+    metadata:
+      labels: { app: orders-api }
+    spec:
+      initContainers:
+        - name: db-connect-check
+          image: postgres:16-alpine
+          command: ["sh", "-c", "until PGPASSWORD=$DB_PASSWORD psql -h ordersdb.default.svc.cluster.local -U postgres -d orders -c 'select 1' >/dev/null 2>&1; do echo waiting for db auth; sleep 3; done"]
+          env:
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: orders-db-cred, key: password } }
+      containers:
+        - name: orders-api
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders-api
+  namespace: default
+  labels: { app: orders-api }
+spec:
+  selector: { app: orders-api }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

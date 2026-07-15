@@ -1,0 +1,110 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "306-anti-affinity"
+  title: "Authz at half strength — HA policy vs. physical reality"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "The resilience initiative demands one replica per node. There is one node. Choose wisely."
+  tags: ["affinity", "scheduling"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4971"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Authz 1/2 Ready — required anti-affinity unsatisfiable on current topology"
+    labels: ["affinity", "scheduling", "ha-policy"]
+    body: |
+      Issue: Authz runs 1 of 2 replicas. The fleet-wide HA policy added REQUIRED pod anti-affinity (one replica per host) — correct on the 12-node production fleet, impossible on this single-node environment. The second pod will be Pending forever.
+
+      Environment: Acme Retail primary cluster (1 node), namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=authz — one Running, one Pending.
+      2. kubectl describe the Pending pod — 'didn't match pod anti-affinity rules'.
+      3. kubectl get nodes — count them. Now re-read the policy's topologyKey.
+
+      Expected Behavior: both replicas Ready here, while spread REMAINS preferred where topology allows.
+
+      Immediate Remediation Required: Soften required → preferred anti-affinity for this environment class (the standard pattern), verify 2/2, commit with a note distinguishing fleet vs single-node policy.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "authz"
+      path: "repo/authz"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2306
+
+sim:
+  controllers: []
+  faults:
+    - key: "306-anti-affinity-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "306-anti-affinity-incident"
+    severity: "P1"
+    symptom_probes: ["authz-http-200", "authz-ready"]
+    root_cause_probes: ["authz-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "authz-http-200"
+      kind: "http"
+      params:
+        url: "http://authz.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "authz-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "authz"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "authz-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "authz"
+        file: "k8s/app.yaml"
+        must_match: "preferredDuringSchedulingIgnoredDuringExecution"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.1
+    infra_correctness: 0.15
+    automation_quality: 0.25
+
+hints:
+  - "One Pending pod with an affinity message: the scheduler is obeying, not failing."
+  - "required means 'never violate' — even when the alternative is not running at all."
+  - "preferred keeps the spread intent AND the availability. Know when each is right."

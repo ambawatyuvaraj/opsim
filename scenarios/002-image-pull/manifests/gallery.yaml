@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gallery
+  namespace: default
+  labels: { app: gallery }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: gallery }
+  template:
+    metadata:
+      labels: { app: gallery }
+    spec:
+      containers:
+        - name: gallery
+          image: registry.local:5000/acme/gallery:v2-final
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gallery
+  namespace: default
+  labels: { app: gallery }
+spec:
+  selector: { app: gallery }
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+  type: ClusterIP

@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory
+  namespace: default
+  labels: { app: inventory }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: inventory }
+  template:
+    metadata:
+      labels: { app: inventory }
+    spec:
+      containers:
+        - name: inventory
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts:
+            - { name: conf, mountPath: /etc/nginx/conf.d, readOnly: true }
+          readinessProbe:
+            httpGet: { path: "/healthz", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: conf
+          configMap: { name: inventory-nginx }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inventory
+  namespace: default
+  labels: { app: inventory }
+spec:
+  selector: { app: inventory }
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+  type: ClusterIP

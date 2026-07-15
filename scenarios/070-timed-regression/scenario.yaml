@@ -1,0 +1,120 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "070-timed-regression"
+  title: "Checkout starts erroring an hour into the shift — nothing was deployed"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "The page worked at the start of your shift, then broke. The fault LANDS on the clock, not at t0 — find what changed and when."
+  tags: ["kubernetes", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-5510"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Shop 502s appeared mid-shift with no deploy — dependency capacity dropped"
+    labels: ["kubernetes", "dependency", "autoscaler", "production-issue"]
+    body: |
+      Issue: Shop pages started 502ing partway into the shift. Change management shows NO deploy in the window. Something reduced the inventory dependency's capacity on its own — an autoscaler or a stale policy.
+
+      Environment: Acme Retail primary cluster, namespace default; shop → inventory.
+
+      Steps to Reproduce / Logs:
+      1. Watch the event feed / your own `kubectl get deploy -w`: when did inventory's replicas drop?
+      2. curl the shop service — 502 once the dependency is gone.
+      3. kubectl get deploy inventory — 0 desired now; it wasn't at shift start.
+
+      Expected Behavior: inventory restored to its baseline (2 replicas); shop serving 200; the change codified so it holds.
+
+      Immediate Remediation Required: Restore capacity, then pin the baseline in the repo so the next reconcile can't drop it.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "shop"
+      path: "repo/shop"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-inventory.yaml"
+    - "manifests/10-shop.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3070
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ScaleTo"
+        at_sim_h: 0.05
+        params:
+          namespace: "default"
+          deployment: "inventory"
+          replicas: 0
+  faults:
+    - key: "070-timed-regression-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "070-timed-regression-incident"
+    severity: "P1"
+    symptom_probes: ["shop-http-200", "inventory-ready"]
+    root_cause_probes: ["shop-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "shop-http-200"
+      kind: "http"
+      params:
+        url: "http://shop.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "inventory-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "inventory"
+        namespace: "default"
+        assert: "status.readyReplicas >= 2"
+        retries: 3
+        timeout_s: 8
+    - id: "shop-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "shop"
+        file: "k8s/inventory.yaml"
+        must_match: "baseline pinned OPS-5510"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "This is not broken-at-start. WHEN did it break? The event feed and `-w` tell you."
+  - "The dependency lost capacity with no deploy — replicas dropped under it."
+  - "Restore now, then pin the baseline so it survives the next reconcile."

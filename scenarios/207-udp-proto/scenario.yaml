@@ -1,0 +1,112 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "207-udp-proto"
+  title: "Tracking API unreachable — copy-paste from the metrics service"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "The Service was copy-pasted from a statsd config. HTTP does not ride UDP."
+  tags: ["service", "protocol"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-4940"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Tracking service connection refused — Service port declared UDP for an HTTP app"
+    labels: ["service", "protocol", "copy-paste"]
+    body: |
+      Issue: The shipment tracking API refuses TCP connections through its Service. The Service manifest was copied from the statsd collector and kept protocol: UDP.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. curl tracking.default.svc.cluster.local — refused/timeout.
+      2. kubectl get svc tracking -o yaml — check spec.ports[].protocol.
+      3. The app speaks HTTP over TCP. The Service forwards UDP datagrams to it.
+
+      Expected Behavior: protocol TCP; HTTP 200 through the service.
+
+      Immediate Remediation Required: Fix the protocol, verify, commit — and stop copy-pasting Service specs across protocol families.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "tracking"
+      path: "repo/tracking"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-svc-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2207
+
+sim:
+  controllers: []
+  faults:
+    - key: "207-udp-proto-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "207-udp-proto-incident"
+    severity: "P2"
+    symptom_probes: ["tracking-http-200"]
+    root_cause_probes: ["tracking-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "tracking-http-200"
+      kind: "http"
+      params:
+        url: "http://tracking.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "tracking-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "tracking"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "tracking-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "tracking"
+        file: "k8s/app.yaml"
+        must_match: "protocol: TCP"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Pods fine, service dead: inspect the Service PORT spec, all of it."
+  - "One field never survives a copy-paste from statsd."

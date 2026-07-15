@@ -1,0 +1,14 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: catalog-migrate
+  namespace: default
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: alpine:3.21
+          command: ["sh", "-c", "echo 'applying schema v2'; exit 1  # migration script path wrong: /sql/v2.sql not mounted"]

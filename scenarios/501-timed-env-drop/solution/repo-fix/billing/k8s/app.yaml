@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: billing
+  namespace: default
+  labels: { app: billing }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: billing }
+  template:
+    metadata:
+      labels: { app: billing }
+    spec:
+      containers:
+        - name: billing
+          image: nginx:1.27-alpine
+          command: ["/bin/sh","-c"]
+          args:
+            - |
+              if [ -z "$BILLING_REGION" ]; then echo "FATAL: BILLING_REGION unset" >&2; exit 1; fi
+              exec nginx -g 'daemon off;'
+          ports: [{ containerPort: 80 }]
+          env:
+            - { name: BILLING_REGION, value: "eu-central" }  # REQUIRED OPS-7008
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: billing
+  namespace: default
+  labels: { app: billing }
+spec:
+  selector: { app: billing }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

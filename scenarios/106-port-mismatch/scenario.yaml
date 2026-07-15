@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "106-port-mismatch"
+  title: "Giftcards 'deployed successfully' but nothing connects"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "The deploy went green. The service points at the wrong port. Both things are true."
+  tags: ["release", "service"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4921"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Giftcards unreachable post-deploy — service targets a port nothing listens on"
+    labels: ["release", "service", "targetport"]
+    body: |
+      Issue: Release notes say giftcards deployed successfully — pods are Ready. Every request through the service gets connection refused.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=giftcards — Running and Ready (readiness hits the pod directly).
+      2. curl the SERVICE — refused. The pod is fine; the path to it isn't.
+      3. Compare service targetPort with the container's real listening port.
+
+      Expected Behavior: service targetPort matches the container port; HTTP 200 through the service.
+
+      Immediate Remediation Required: Align the ports, commit, and add 'through-the-service' checks to the release verification.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "giftcards"
+      path: "repo/giftcards"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-svc-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2106
+
+sim:
+  controllers: []
+  faults:
+    - key: "106-port-mismatch-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "106-port-mismatch-incident"
+    severity: "P2"
+    symptom_probes: ["giftcards-http-200"]
+    root_cause_probes: ["giftcards-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "giftcards-http-200"
+      kind: "http"
+      params:
+        url: "http://giftcards.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "giftcards-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "giftcards"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "giftcards-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "giftcards"
+        file: "k8s/app.yaml"
+        must_match: "targetPort: 80\\b"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Pods Ready + service refused = the wiring between them."
+  - "kubectl get endpoints: present, but pointing at which PORT?"
+  - "targetPort must match where the process listens."

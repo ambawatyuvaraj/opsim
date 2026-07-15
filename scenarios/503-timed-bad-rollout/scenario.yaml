@@ -1,0 +1,121 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "503-timed-bad-rollout"
+  title: "Checkout goes down mid-shift after an unlogged image change"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A bad image rolls onto the MAIN checkout service on the clock. Roll it back fast (checkout is revenue) and pin it."
+  tags: ["release", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-7012"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Checkout ErrImagePull mid-shift — an image rolled out that no one logged"
+    labels: ["release", "rollout", "imagepull", "sim-clock", "production-issue"]
+    body: |
+      Issue: Checkout went down mid-shift: pods can't pull their image. No deploy is on the board. This is the main revenue path — restore it fast, then make sure it can't recur.
+
+      Environment: Acme Retail primary cluster, namespace default; checkout (Recreate strategy).
+
+      Steps to Reproduce / Logs:
+      1. kubectl get deploy checkout -w — the image changed; when?
+      2. describe the pod for the bad tag; roll back to the known-good image.
+      3. Pin the good image in the repo so a reconcile can't regress it.
+
+      Expected Behavior: checkout on the known-good image, 2/2 Ready, HTTP 200; codified.
+
+      Immediate Remediation Required: Roll the image back and pin it in the repo (live-only recurs).
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "checkout"
+      path: "repo/checkout"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7503
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "PatchImage"
+        at_sim_h: 0.03
+        params:
+          namespace: "default"
+          deployment: "checkout"
+          container: "checkout"
+          image: "acme/checkout:bad"
+          restore_image: "nginx:1.27-alpine"
+  faults:
+    - key: "503-timed-bad-rollout-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "503-timed-bad-rollout-incident"
+    severity: "P1"
+    symptom_probes: ["checkout-http-200", "checkout-ready"]
+    root_cause_probes: ["checkout-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "checkout-http-200"
+      kind: "http"
+      params:
+        url: "http://checkout.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "checkout-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "checkout"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "checkout-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "checkout"
+        file: "k8s/app.yaml"
+        must_match: "pinned REL-7012"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    reliability_over_time: 0.1
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Down mid-shift, no deploy logged — find WHEN the image changed with -w."
+  - "Roll back to the known-good image fast; this is revenue."
+  - "Pin the image in the repo so a reconcile can't regress it."

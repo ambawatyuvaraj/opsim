@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "042-readiness-path"
+  title: "Loyalty pods run forever but never take traffic"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "Pods are Running and the app works, yet the service has no endpoints and users get errors."
+  tags: ["kubernetes", "readiness"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4948"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Loyalty service 0/2 Ready — pods Running but never pass readiness"
+    labels: ["kubernetes", "readinessprobe", "no-endpoints"]
+    body: |
+      Issue: Loyalty balance lookups fail sitewide. The pods are Running — not crashing, not restarting — but the Deployment reports 0/2 Ready and the Service routes nothing.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=loyalty — Running but READY 0/1.
+      2. kubectl describe pod <pod> — readiness probe failing with 404. Which path is it checking?
+      3. curl the app from inside the pod: which paths actually exist?
+
+      Expected Behavior: readiness passes on a real endpoint; 2/2 Ready; endpoints populated; HTTP 200 through the service.
+
+      Immediate Remediation Required: Point readiness at an endpoint the app serves, roll out, commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "loyalty"
+      path: "repo/loyalty"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2042
+
+sim:
+  controllers: []
+  faults:
+    - key: "042-readiness-path-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "042-readiness-path-incident"
+    severity: "P2"
+    symptom_probes: ["loyalty-http-200", "loyalty-ready"]
+    root_cause_probes: ["loyalty-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "loyalty-http-200"
+      kind: "http"
+      params:
+        url: "http://loyalty.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "loyalty-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "loyalty"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "loyalty-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "loyalty"
+        file: "k8s/app.yaml"
+        must_match: "path: \"/\", port: 80"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Running ≠ Ready. Which gate decides Ready?"
+  - "describe the pod: readiness returns 404. The probe asks for a path this build doesn't serve."
+  - "Align the probe with reality (or ship the endpoint). Commit whichever contract you choose."

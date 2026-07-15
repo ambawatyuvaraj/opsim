@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: recs
+  namespace: default
+  labels: { app: recs }
+spec:
+  selector: { app: recs }
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+  type: ClusterIP

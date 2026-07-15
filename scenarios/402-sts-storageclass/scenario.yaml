@@ -1,0 +1,112 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "402-sts-storageclass"
+  title: "Metrics DB won't start on the new cluster — claim template names a foreign class"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "The StatefulSet was copied from the cloud cluster. Its storage class doesn't exist here — and claim templates are immutable."
+  tags: ["statefulset", "storage"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4926"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "metricsdb-0 Pending — StatefulSet claim template references io2-encrypted"
+    labels: ["statefulset", "storageclass", "pvc"]
+    body: |
+      Issue: The metrics DB StatefulSet never starts: metricsdb-0 is Pending with an unbound claim. The volumeClaimTemplate demands storage class 'io2-encrypted' (the cloud cluster's class). This cluster offers 'standard'.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods metricsdb-0 — Pending.
+      2. kubectl get pvc — data-metricsdb-0 Pending; describe it: no such storage class.
+      3. kubectl get storageclass — what exists HERE.
+      4. Try editing the StatefulSet's claim template. Read the error carefully — it will refuse.
+
+      Expected Behavior: the claim binds on this cluster's class; metricsdb-0 Running and Ready.
+
+      Immediate Remediation Required: Claim templates are immutable: delete the StatefulSet AND the orphaned PVC, re-create with the correct class, verify, commit. Note the portability trap in the repo.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "metricsdb"
+      path: "repo/metricsdb"
+  apply:
+    - "manifests/00-headless.yaml"
+    - "manifests/10-sts.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2402
+
+sim:
+  controllers: []
+  faults:
+    - key: "402-sts-storageclass-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "402-sts-storageclass-incident"
+    severity: "P2"
+    symptom_probes: ["metricsdb-ready", "metricsdb-sql"]
+    root_cause_probes: ["metricsdb-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "metricsdb-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "statefulsets"
+        name: "metricsdb"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 10
+    - id: "metricsdb-sql"
+      kind: "exec"
+      params:
+        namespace: "default"
+        pod_selector: "app=metricsdb"
+        command: "PGPASSWORD=acme-db-local psql -U postgres -d postgres -tAc \"select 1\""
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+    - id: "metricsdb-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "metricsdb"
+        file: "k8s/sts.yaml"
+        must_match: "storageClassName: standard"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "Pod Pending because its PVC is Pending. Describe the CLAIM."
+  - "The class it wants doesn't exist here. Which ones do?"
+  - "StatefulSet claim templates are immutable — and the bad PVC outlives the StatefulSet. Both must go."

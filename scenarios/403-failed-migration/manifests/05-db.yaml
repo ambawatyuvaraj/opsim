@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ordersdb
+  namespace: default
+  labels: { app: ordersdb }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: ordersdb }
+  template:
+    metadata:
+      labels: { app: ordersdb }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_PASSWORD, value: "acme-db-local" }
+            - { name: POSTGRES_DB, value: "orders" }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+      volumes:
+        - { name: data, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ordersdb
+  namespace: default
+  labels: { app: ordersdb }
+spec:
+  selector: { app: ordersdb }
+  ports:
+    - { name: http, port: 5432, targetPort: 5432, protocol: TCP }
+  type: ClusterIP

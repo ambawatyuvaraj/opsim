@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "090-jvm-heap"
+  title: "Pricing (JVM) OutOfMemoryError at boot — heap too small for the warm cache"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "A REAL JVM: -Xmx is below the boot heap footprint. Read the stack trace, size the heap, know the difference between heap and container limit."
+  tags: ["jvm", "java", "heap"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4990"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "pricing-jvm crash-loops — java.lang.OutOfMemoryError: Java heap space during warm-up"
+    labels: ["jvm", "heap", "oom", "java"]
+    body: |
+      Issue: The pricing service (JVM) crash-loops. Logs show java.lang.OutOfMemoryError: Java heap space during startup — the pricing tables warm ~180MB of heap by design, but -Xmx is set to 96m.
+
+      Environment: Acme Retail primary cluster, namespace default; pricing-jvm (Temurin 21).
+
+      Steps to Reproduce / Logs:
+      1. kubectl logs <pod> --previous — the Java stack trace names OutOfMemoryError: Java heap space.
+      2. Note: the CONTAINER memory limit is 512Mi — plenty. This is the JVM's -Xmx, a different ceiling.
+      3. Size -Xmx above the warm-cache footprint, but leave headroom below the container limit for non-heap (metaspace, threads, direct buffers).
+
+      Expected Behavior: the JVM boots, warms its cache, and serves 200; -Xmx sized for the workload within the container limit.
+
+      Immediate Remediation Required: Raise -Xmx to clear the ~180MB warm-up with headroom (e.g. 384m under a 512Mi container), commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "pricing-jvm"
+      path: "repo/pricing-jvm"
+  apply:
+    - "manifests/00-app.yaml"
+    - "manifests/10-deploy.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3090
+
+sim:
+  controllers: []
+  faults:
+    - key: "090-jvm-heap-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "090-jvm-heap-incident"
+    severity: "P1"
+    symptom_probes: ["pricing-jvm-http-200", "pricing-jvm-ready"]
+    root_cause_probes: ["pricing-jvm-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "pricing-jvm-http-200"
+      kind: "http"
+      params:
+        url: "http://pricing-jvm.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 8
+        retries: 3
+        in_cluster: true
+    - id: "pricing-jvm-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "pricing-jvm"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "pricing-jvm-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "pricing-jvm"
+        file: "k8s/deploy.yaml"
+        must_match: "-Xmx384m"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Read the JVM stack trace in --previous logs: OutOfMemoryError, Java heap space."
+  - "Heap (-Xmx) is NOT the container memory limit. The limit is 512Mi; -Xmx is 96m."
+  - "Size -Xmx above the ~180MB warm-up, below the container limit (leave room for metaspace/threads)."

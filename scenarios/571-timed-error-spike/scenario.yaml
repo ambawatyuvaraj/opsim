@@ -1,0 +1,118 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "571-timed-error-spike"
+  title: "Edge error-log rate spikes mid-shift — upstream went missing"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "A config change points the edge at a dead upstream on the clock; error logs flood. Diagnose in Loki/LogQL, fix the upstream, watch the rate fall."
+  tags: ["observability", "logql", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-7041"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Edge error-log rate spiking since mid-shift — find the cause in Loki"
+    labels: ["observability", "loki", "logql", "sim-clock", "production-issue"]
+    body: |
+      Issue: Loki alerting shows the edge's error-log rate spiking since mid-shift. Users report intermittent failures. The cause is in the logs — use LogQL.
+
+      Environment: Acme Retail primary cluster, namespace default; Loki ingests pod logs via promtail.
+
+      Steps to Reproduce / Logs:
+      1. Grafana Explore / LogQL: {namespace="default",pod=~"edge.*"} |= "error" — read what nginx complains about.
+      2. The upstream it names cannot be resolved. Which service should it be?
+      3. Fix the upstream in the repo config, roll out; the error rate should collapse.
+
+      Expected Behavior: the edge proxies to a real upstream, 200 end to end, and the Loki error rate returns to baseline; codified.
+
+      Immediate Remediation Required: Fix the upstream hostname in the repo, roll out, confirm the Loki rate drops.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "edge"
+      path: "repo/edge"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-backend.yaml"
+    - "manifests/10-edge.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7571
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ApplyManifest"
+        at_sim_h: 0.03
+        params:
+          manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata: { name: edge-nginx, namespace: default }\ndata:\n  default.conf: |\n    server {\n      listen 80;\n      location / { proxy_pass http://gone.default.svc.cluster.local/; proxy_connect_timeout 2s; }\n      location /healthz { return 200 ok; }\n    }\n"
+          revert_manifest: "apiVersion: v1\nkind: ConfigMap\nmetadata: { name: edge-nginx, namespace: default }\ndata:\n  default.conf: |\n    server {\n      listen 80;\n      location / { proxy_pass http://backend.default.svc.cluster.local/; proxy_connect_timeout 2s; }\n      location /healthz { return 200 ok; }\n    }\n"
+  faults:
+    - key: "571-timed-error-spike-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "571-timed-error-spike-incident"
+    severity: "P1"
+    symptom_probes: ["edge-http-200"]
+    root_cause_probes: ["edge-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "edge-http-200"
+      kind: "http"
+      params:
+        url: "http://edge.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "edge-errors-low"
+      kind: "loki"
+      params:
+        query: "{namespace=\"default\",pod=~\"edge.*\"} |= \"error\""
+        min_lines: 0
+        max_lines: 3
+        since_m: 1
+        timeout_s: 10
+        retries: 4
+    - id: "edge-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "edge"
+        file: "k8s/conf.yaml"
+        must_match: "upstream fixed NET-7041"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "LogQL on the edge pod logs for 'error' — nginx names the dead upstream."
+  - "That upstream doesn't exist; point it at the real backend service."
+  - "Fix the repo config, roll out, watch the Loki error rate fall."

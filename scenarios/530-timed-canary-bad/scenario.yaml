@@ -1,0 +1,122 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "530-timed-canary-bad"
+  title: "Ranking canary goes bad mid-rollout — promotion blocked"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "A canary image goes bad on the clock. Stable is fine; roll the canary back (or pull it) to unblock, and codify."
+  tags: ["release", "canary", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-7035"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Ranking canary image went bad during rollout — promotion frozen, stable unaffected"
+    labels: ["release", "canary", "sim-clock", "progressive-delivery"]
+    body: |
+      Issue: During a progressive rollout, the ranking canary (track=canary) started failing to pull its image mid-shift. Stable carries traffic; promotion is frozen until the canary is green or withdrawn.
+
+      Environment: Acme Retail primary cluster, namespace default; canary pattern (shared service, track labels).
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=ranking --show-labels -w — the canary track goes bad; when?
+      2. describe the canary pod for the bad image.
+      3. Roll the canary back to the known-good image and codify.
+
+      Expected Behavior: canary track Ready on the known-good image (or cleanly withdrawn); stable never impacted; codified.
+
+      Immediate Remediation Required: Roll the canary image back and pin it in the repo.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "ranking"
+      path: "repo/ranking"
+  apply:
+    - "manifests/00-stable.yaml"
+    - "manifests/10-canary.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7530
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "PatchImage"
+        at_sim_h: 0.03
+        params:
+          namespace: "default"
+          deployment: "ranking-canary"
+          container: "ranking-canary"
+          image: "acme/ranking:canary-broken"
+          restore_image: "nginx:1.27-alpine"
+  faults:
+    - key: "530-timed-canary-bad-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "530-timed-canary-bad-incident"
+    severity: "P1"
+    symptom_probes: ["ranking-canary-ready"]
+    root_cause_probes: ["ranking-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "ranking-http-200"
+      kind: "http"
+      params:
+        url: "http://ranking.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "ranking-canary-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "ranking-canary"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "ranking-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "ranking"
+        file: "k8s/canary.yaml"
+        must_match: "pinned REL-7035"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "--show-labels -w separates the tracks and shows WHEN the canary went bad."
+  - "The canary can't pull its image; roll it back to the known-good one."
+  - "Green or gone — either way, pin the canary image in the repo."

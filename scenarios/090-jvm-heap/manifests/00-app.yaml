@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: pricing-jvm-app, namespace: default }
+data:
+  Main.java: |
+    import com.sun.net.httpserver.*;
+    import java.io.*; import java.net.*; import java.util.*;
+    public class Main {
+      static final List<byte[]> WARM = new ArrayList<>();
+      public static void main(String[] a) throws Exception {
+        // pricing tables warm ~180MB of heap at boot — by design
+        for (int i=0;i<180;i++) WARM.add(new byte[1024*1024]);
+        HttpServer s = HttpServer.create(new InetSocketAddress(8080),0);
+        s.createContext("/", ex -> { byte[] b="pricing ok\n".getBytes(); ex.sendResponseHeaders(200,b.length); ex.getResponseBody().write(b); ex.close(); });
+        s.start();
+      }
+    }

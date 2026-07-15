@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ordersdb
+  namespace: default
+  labels: { app: ordersdb }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: ordersdb }
+  template:
+    metadata:
+      labels: { app: ordersdb }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          args: ["-c", "max_connections=8", "-c", "superuser_reserved_connections=3"]
+          env:
+            - { name: POSTGRES_PASSWORD, value: "acme-db-local" }
+            - { name: POSTGRES_DB, value: "orders" }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: init, mountPath: /docker-entrypoint-initdb.d }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            failureThreshold: 3
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+      volumes:
+        - { name: data, emptyDir: {} }
+        - name: init
+          configMap: { name: ordersdb-init }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ordersdb
+  namespace: default
+  labels: { app: ordersdb }
+spec:
+  selector: { app: ordersdb }
+  ports:
+    - { name: http, port: 5432, targetPort: 5432, protocol: TCP }
+  type: ClusterIP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: report-workers
+  namespace: default
+  labels: { app: report-workers }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: report-workers }
+  template:
+    metadata:
+      labels: { app: report-workers }
+    spec:
+      containers:
+        - name: worker
+          image: postgres:16-alpine
+          command: ["sh", "-c"]
+          args:
+            - |
+              until pg_isready -h ordersdb.default.svc.cluster.local -U postgres; do sleep 2; done
+              echo "opening report connections (pool misconfigured: no upper bound)"
+              for i in 1 2 3 4 5; do
+                PGPASSWORD=app-pass psql -h ordersdb.default.svc.cluster.local -U app_user -d orders -c 'select pg_sleep(100000)' &
+              done
+              wait
+          resources:
+            requests: { cpu: "25m", memory: "48Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }

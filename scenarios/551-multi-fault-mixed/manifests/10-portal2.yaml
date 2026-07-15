@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: portal2
+  namespace: default
+  labels: { app: portal2 }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: portal2 }
+  template:
+    metadata:
+      labels: { app: portal2 }
+    spec:
+      containers:
+        - name: portal2
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts:
+            - { name: conf, mountPath: /etc/nginx/conf.d, readOnly: true }
+          readinessProbe:
+            httpGet: { path: "/healthz", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: conf
+          configMap: { name: portal2-nginx }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: portal2
+  namespace: default
+  labels: { app: portal2 }
+spec:
+  selector: { app: portal2 }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

@@ -1,0 +1,41 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-v3
+  namespace: default
+  labels: { app: checkout-v3 }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: checkout-v3 }
+  template:
+    metadata:
+      labels: { app: checkout-v3 }
+    spec:
+      imagePullSecrets:
+        - name: internal-registry-cred
+      containers:
+        - name: checkout-v3
+          image: registry.internal.acme:5443/payments/checkout:3.0.0
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+          imagePullPolicy: IfNotPresent
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-v3
+  namespace: default
+  labels: { app: checkout-v3 }
+spec:
+  selector: { app: checkout-v3 }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

@@ -1,0 +1,95 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "112-ci-pipeline"
+  title: "Payments CI red since the Jenkins to Actions migration"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A REAL Gitea Actions pipeline that fails every run. Read the run log, replace the migration placeholder in the test step with the real test invocation, push, and watch it go green on the runner."
+  tags: ["ci", "gitea-actions", "release", "pipeline"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-5011"
+    priority: "P2"
+    issue_type: "Task"
+    title: "Payments pipeline red since the Actions migration — real tests never wired"
+    labels: ["ci", "gitea-actions", "migration", "release-blocker"]
+    body: |
+      Objective: Fix the payments CI pipeline so the build is green again.
+
+      Context: The payments service moved from Jenkins to Gitea Actions last sprint.
+      Since the migration EVERY pipeline run fails at the unit-test step, so nothing
+      can merge. The migration left a PLACEHOLDER in the test step (a hard `false`)
+      where the real test invocation should be — so the job fails every time.
+
+      Technical Requirements:
+      - Inspect the failing run (Actions tab / the run log): the "unit tests" step
+        runs a placeholder `false` and the job fails.
+      - Replace the placeholder with the real test invocation so the suite runs and
+        reports success.
+      - Push the fix; a NEW pipeline run must go green.
+      - Do not delete the step or make it a no-op that hides real failures.
+    reported_by: "Release Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "payments-ci"
+      path: "repo/payments-ci"
+  apply:
+    - "manifests/placeholder.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3112
+
+sim:
+  controllers: []
+  faults:
+    - key: "112-ci-pipeline-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "112-ci-pipeline-incident"
+    severity: "P2"
+    symptom_probes: ["ci-green"]
+    root_cause_probes: ["ci-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "ci-green"
+      kind: "gitea-action"
+      params:
+        repo: "payments-ci"
+        expect: "success"
+        timeout_s: 20
+    - id: "ci-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "payments-ci"
+        file: ".gitea/workflows/ci.yml"
+        must_match: "3 passed, 0 failed"
+  weights:
+    mttr: 0.8
+    automation_quality: 0.2
+
+hints:
+  - "Open the Actions run and read the failing step: it runs a placeholder `false` and the job fails."
+  - "Replace the placeholder with the real test invocation (the suite should run and report passed)."
+  - "Fix .gitea/workflows/ci.yml and push; a fresh run must go green. Don't just delete the step."

@@ -1,0 +1,120 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "511-timed-cpu-obs"
+  title: "Scoring latency spikes mid-shift — CPU pegged, traffic flat"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "CPU saturates on the clock. Confirm from telemetry that it's NOT load, find the runaway processes, kill them, cap it."
+  tags: ["cpu", "observability", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-7022"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Scoring CPU saturated mid-shift — runaway processes; request rate unchanged"
+    labels: ["cpu", "observability", "sim-clock", "production-issue"]
+    body: |
+      Issue: Scoring p99 latency spiked mid-shift and CPU is pegged. Prometheus shows request rate flat — this isn't load, something is burning CPU inside the pod.
+
+      Environment: Acme Retail primary cluster, namespace default; scoring. Prometheus scrapes cAdvisor.
+
+      Steps to Reproduce / Logs:
+      1. Dashboards/PromQL: rate(container_cpu_usage_seconds_total{pod=~"scoring.*"}[1m]) — pegged; and confirm request rate is flat.
+      2. exec + `ps -o args` or /proc: what is burning CPU?
+      3. Kill the runaways; ensure a CPU limit caps the blast radius (codified).
+
+      Expected Behavior: no runaway CPU consumers; a CPU limit is set in the repo; readiness recovers.
+
+      Immediate Remediation Required: Kill the runaway processes and confirm the container declares a CPU limit in the repo.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "scoring"
+      path: "repo/scoring"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7511
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "CPUStarve"
+        at_sim_h: 0.03
+        params:
+          namespace: "default"
+          pod_selector: "app=scoring"
+          workers: 2
+  faults:
+    - key: "511-timed-cpu-obs-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "511-timed-cpu-obs-incident"
+    severity: "P1"
+    symptom_probes: ["scoring-cpu-calm"]
+    root_cause_probes: ["scoring-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "scoring-cpu-calm"
+      kind: "exec"
+      params:
+        command: "! grep -lq '[o]psim_cpuload' /proc/[0-9]*/cmdline 2>/dev/null"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+        namespace: "default"
+        pod_selector: "app=scoring"
+    - id: "scoring-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "scoring"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "scoring-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "scoring"
+        file: "k8s/app.yaml"
+        must_match: "CPU limit enforced CAP-7022"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Not load — confirm request rate is flat in Prometheus first."
+  - "ps/proc inside the pod names the offenders."
+  - "Kill them; commit a CPU limit so it can't run away again."

@@ -1,0 +1,112 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "206-label-overlap"
+  title: "One in three compare requests fails — pods all 'healthy'"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A growth experiment reused the production app label. Its pods answer 500 — and the Service happily routes to them."
+  tags: ["service", "selectors"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-4933"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Intermittent 500s on compare — an experiment's pods joined the production Service"
+    labels: ["service", "selectors", "label-hygiene"]
+    body: |
+      Issue: Compare fails roughly one request in three with a 500 that says 'experiment: not implemented'. Production pods are healthy. A growth-team experiment deployed pods that REUSED the app=compare label — the production Service selects them too.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. curl the compare service repeatedly — intermittent 500 with an experiment banner.
+      2. kubectl get pods -l app=compare --show-labels — count them. More than production should have?
+      3. kubectl get endpoints compare — every one of those pods is in rotation.
+
+      Expected Behavior: only production pods behind the Service; 6/6 consecutive requests return 200.
+
+      Immediate Remediation Required: Evict the experiment from the production selector (remove the deployment; the experiment must run under its own labels), verify steady 200s, commit the removal.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "compare"
+      path: "repo/compare"
+  apply:
+    - "manifests/00-app.yaml"
+    - "manifests/05-exp-conf.yaml"
+    - "manifests/10-exp.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2206
+
+sim:
+  controllers: []
+  faults:
+    - key: "206-label-overlap-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "206-label-overlap-incident"
+    severity: "P1"
+    symptom_probes: ["compare-steady"]
+    root_cause_probes: ["compare-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "compare-steady"
+      kind: "exec"
+      params:
+        target: ""
+        namespace: "opsim-system"
+        pod: "opsim-probe"
+        command: "n=0; for i in 1 2 3 4 5 6; do c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 http://compare.default.svc.cluster.local/); [ \"$c\" = \"200\" ] && n=$((n+1)); done; [ $n -eq 6 ]"
+        timeout_s: 30
+        retries: 2
+    - id: "compare-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "compare"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "compare-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "compare"
+        file: "k8s/experiment.yaml"
+        must_match: "removed per NET-4933"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "Intermittent by request, not by time: that's round-robin across a bad member."
+  - "--show-labels on everything wearing app=compare. Who's an impostor?"
+  - "Selectors are a contract. Remove the squatter and write the rule down."

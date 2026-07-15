@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics
+  namespace: default
+  labels: { app: analytics }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: analytics }
+  template:
+    metadata:
+      labels: { app: analytics, prometheus.io/scrape: "false" }
+    spec:
+      containers:
+        - name: analytics
+          image: python:3.12-alpine
+          command: ["python","/app/app.py"]
+          ports: [{ containerPort: 8080 }]
+          env:
+            - { name: WARM_MB, value: "48" }
+          volumeMounts: [{ name: app, mountPath: /app }]
+          readinessProbe:
+            httpGet: { path: "/", port: 8080 }
+            initialDelaySeconds: 8
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+      volumes:
+        - name: app
+          configMap: { name: analytics-app }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics
+  namespace: default
+  labels: { app: analytics }
+spec:
+  selector: { app: analytics }
+  ports:
+    - { name: http, port: 80, targetPort: 8080, protocol: TCP }
+  type: ClusterIP

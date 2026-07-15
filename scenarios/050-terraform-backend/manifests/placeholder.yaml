@@ -1,0 +1,8 @@
+# IaC story: the work happens in Terraform against the session's real
+# LocalStack cloud sandbox, not in this cluster. The namespace below simply
+# marks the session cluster as intentionally minimal.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: acme-platform
+  labels: { app.kubernetes.io/part-of: opsim }

@@ -1,0 +1,112 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "110-migration-gate"
+  title: "catalog-v2 blocked behind a failed migration"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "The release gates on a schema migration. The migration failed three times and gave up; the app waits forever."
+  tags: ["release", "migration"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4949"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "catalog-v2 pods waiting on migration gate — migration Job exhausted retries"
+    labels: ["release", "migration", "job", "gate"]
+    body: |
+      Issue: catalog-v2 pods sit in Init, waiting on the migration gate. The catalog-migrate Job failed and hit its backoffLimit — the gate will never open on its own.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=catalog-v2 — Init:0/1, waiting.
+      2. kubectl get jobs — catalog-migrate shows FAILED.
+      3. kubectl logs job/catalog-migrate — why did the migration script fail?
+      4. Jobs are immutable: you cannot edit a failed Job into passing.
+
+      Expected Behavior: migration completes successfully, the gate opens, catalog-v2 reaches Ready and serves 200.
+
+      Immediate Remediation Required: Fix the migration (delete + re-create the Job with the corrected spec), open the gate, and commit the fixed Job so the next environment doesn't repeat this.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "catalog-v2"
+      path: "repo/catalog-v2"
+  apply:
+    - "manifests/00-migrate-job.yaml"
+    - "manifests/10-app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2110
+
+sim:
+  controllers: []
+  faults:
+    - key: "110-migration-gate-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "110-migration-gate-incident"
+    severity: "P1"
+    symptom_probes: ["catalog-v2-http-200", "catalog-v2-ready"]
+    root_cause_probes: ["catalog-v2-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "catalog-v2-http-200"
+      kind: "http"
+      params:
+        url: "http://catalog-v2.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "catalog-v2-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "catalog-v2"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "catalog-v2-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "catalog-v2"
+        file: "k8s/migrate-job.yaml"
+        must_match: "touch /tmp/done"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "The app isn't broken — it's OBEDIENT. What is it waiting for?"
+  - "The Job already gave up (backoffLimit). Read its logs for the real failure."
+  - "Failed Jobs can't be edited. Delete, fix the spec, re-create — and only then open the gate."
+  - "Commit the corrected Job; a migration that only works after hand-surgery isn't a release process."

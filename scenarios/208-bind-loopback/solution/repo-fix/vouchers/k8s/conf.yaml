@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vouchers-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / { return 200 'vouchers ok'; add_header Content-Type text/plain; }
+    }

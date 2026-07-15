@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkoutv2
+  namespace: default
+  labels: { app: checkoutv2 }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: checkoutv2 }
+  template:
+    metadata:
+      labels: { app: checkoutv2 }
+    spec:
+      containers:
+        - name: checkoutv2
+          image: nginx:1.27-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if [ -z "$MODE" ]; then echo "FATAL: MODE empty" >&2; exit 1; fi
+              exec nginx -g 'daemon off;'
+          env:
+            - name: MODE
+              valueFrom:
+                configMapKeyRef: { name: checkoutv2-config, key: MODE, optional: true }
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkoutv2
+  namespace: default
+  labels: { app: checkoutv2 }
+spec:
+  selector: { app: checkoutv2 }
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+  type: ClusterIP

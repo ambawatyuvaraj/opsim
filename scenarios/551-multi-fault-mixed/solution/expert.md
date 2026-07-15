@@ -1,0 +1,1 @@
+Two DIFFERENT faults landed together: portal2's own image went bad AND its dependency was scaled down. Fix BOTH. A restarted notifier is a decoy — 'changed' is not 'broke'. Pin the image so the fix is durable.

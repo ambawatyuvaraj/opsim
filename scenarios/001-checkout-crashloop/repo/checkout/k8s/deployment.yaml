@@ -1,0 +1,52 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: default
+  labels: { app: checkout }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: checkout }
+  template:
+    metadata:
+      labels: { app: checkout }
+    spec:
+      containers:
+        - name: checkout
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+          env:
+            - name: CHECKOUT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: checkout-config
+                  key: mode          # BUG: should be MODE (matches ConfigMap). Fix here and redeploy.
+                  optional: true
+            - name: LOG_LEVEL
+              valueFrom:
+                configMapKeyRef:
+                  name: checkout-config
+                  key: LOG_LEVEL
+                  optional: true
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if [ -z "$CHECKOUT_MODE" ]; then
+                echo "FATAL: CHECKOUT_MODE is empty — bad config rollout" >&2
+                exit 1
+              fi
+              echo "checkout starting in ${CHECKOUT_MODE} mode (log=${LOG_LEVEL})"
+              exec nginx -g 'daemon off;'
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "50m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }

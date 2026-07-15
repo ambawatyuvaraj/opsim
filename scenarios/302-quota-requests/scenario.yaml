@@ -1,0 +1,110 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "302-quota-requests"
+  title: "Notifier: zero pods, zero errors in the app, zero clues (at first)"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "Once a namespace has a compute quota, every pod must declare requests. Notifier declares nothing."
+  tags: ["resourcequota", "capacity"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4946"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Notifier ReplicaSet can't create pods — quota rejects unbudgeted workloads"
+    labels: ["resourcequota", "requests", "admission"]
+    body: |
+      Issue: Notifier shows desired 2, current 0 — and no pods at all, not even Pending. The namespace got a compute ResourceQuota last night; quota'd namespaces REJECT pods that don't declare resource requests.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get deploy notifier — 0/2, no pods exist.
+      2. kubectl describe rs -l app=notifier — FailedCreate: 'must specify requests.cpu'.
+      3. The controller is being refused at admission, quietly, forever.
+
+      Expected Behavior: notifier declares honest requests, schedules, 2/2 Ready, HTTP 200.
+
+      Immediate Remediation Required: Add sized requests/limits to the workload (this is the correct fix — do NOT delete the quota), commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "notifier"
+      path: "repo/notifier"
+  apply:
+    - "manifests/00-quota.yaml"
+    - "manifests/10-app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2302
+
+sim:
+  controllers: []
+  faults:
+    - key: "302-quota-requests-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "302-quota-requests-incident"
+    severity: "P1"
+    symptom_probes: ["notifier-http-200", "notifier-ready"]
+    root_cause_probes: ["notifier-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "notifier-http-200"
+      kind: "http"
+      params:
+        url: "http://notifier.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "notifier-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "notifier"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "notifier-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "notifier"
+        file: "k8s/app.yaml"
+        must_match: "requests: \\{ cpu: \"25m\""
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "No pods AT ALL is different from Pending pods. Who creates pods for a Deployment?"
+  - "describe the ReplicaSet: the API server is refusing creation. Read the message."
+  - "The quota is right; the workload is freeloading. Budget it."

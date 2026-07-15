@@ -1,0 +1,10 @@
+name: ci
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: unit tests
+        run: |
+          echo "running payments unit tests"
+          echo "payments suite: 3 passed, 0 failed"

@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "103-pull-policy"
+  title: "Promos release: ErrImageNeverPull on every node"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "A build-pipeline assumption ('images are preloaded on nodes') met a cluster where they aren't."
+  tags: ["release", "kubernetes"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "REL"
+    name: "Release Engineering"
+  ticket:
+    key: "REL-4893"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Promos rollout failing — ErrImageNeverPull, image not preloaded"
+    labels: ["release", "imagepullpolicy", "kubernetes"]
+    body: |
+      Issue: The promos rollout fails on every node with ErrImageNeverPull. The old CI pipeline preloaded images onto nodes; the new cluster doesn't do that.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=promos — ErrImageNeverPull.
+      2. kubectl describe pod <pod> — 'Container image ... is not present with pull policy of Never'.
+      3. Ask what guarantees the pipeline actually provides on THIS cluster.
+
+      Expected Behavior: images pull normally; 2/2 Ready; HTTP 200.
+
+      Immediate Remediation Required: Fix the pull policy and reference a published image; commit; open a follow-up on the pipeline assumption.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "promos"
+      path: "repo/promos"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2103
+
+sim:
+  controllers: []
+  faults:
+    - key: "103-pull-policy-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "103-pull-policy-incident"
+    severity: "P2"
+    symptom_probes: ["promos-http-200", "promos-ready"]
+    root_cause_probes: ["promos-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "promos-http-200"
+      kind: "http"
+      params:
+        url: "http://promos.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "promos-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "promos"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "promos-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "promos"
+        file: "k8s/app.yaml"
+        must_match: "nginx:1\\.27-alpine"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "The error names the pull policy explicitly."
+  - "Never means never: the kubelet won't even try the registry."
+  - "Point at a published image with a sane policy and commit."

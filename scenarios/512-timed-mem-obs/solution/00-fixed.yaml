@@ -1,0 +1,45 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reindex
+  namespace: default
+  labels: { app: reindex }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: reindex }
+  template:
+    metadata:
+      labels: { app: reindex }
+    spec:
+      containers:
+        - name: reindex
+          image: python:3.12-alpine
+          command: ["python","/app/app.py"]
+          ports: [{ containerPort: 8080 }]
+          env:
+            - { name: WARM_MB, value: "32" }
+          volumeMounts: [{ name: app, mountPath: /app }]
+          readinessProbe:
+            httpGet: { path: "/", port: 8080 }
+            initialDelaySeconds: 6
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+      volumes:
+        - name: app
+          configMap: { name: reindex-app }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: reindex
+  namespace: default
+  labels: { app: reindex }
+spec:
+  selector: { app: reindex }
+  ports:
+    - { name: http, port: 80, targetPort: 8080, protocol: TCP }
+  type: ClusterIP

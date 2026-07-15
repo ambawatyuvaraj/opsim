@@ -1,0 +1,106 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "059-ddb-sessions"
+  title: "Provision the sessions table with GSI and TTL"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "Sessions need lookup by session AND by user, and they must expire themselves."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-418"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-418: DynamoDB sessions table — user_id GSI, expires_at TTL, on-demand billing"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want the acme-sessions DynamoDB table with a by_user GSI and TTL on expires_at,
+      So that session lookups scale both ways and stale sessions clean themselves up.
+
+      Workspace: the `sessions-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Table `acme-sessions` exists, PAY_PER_REQUEST, hash key session_id (S).
+      - GSI `by_user` on user_id (S), ALL projection.
+      - TTL ENABLED on attribute expires_at.
+      - Module pushed (outputs: table name).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "sessions-infra"
+      path: "repo/sessions-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3059
+
+sim:
+  controllers: []
+  faults:
+    - key: "059-ddb-sessions-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "059-ddb-sessions-incident"
+    severity: "P2"
+    symptom_probes: ["table-gsi", "table-ttl"]
+    root_cause_probes: ["sessions-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "table-gsi"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws dynamodb describe-table --table-name acme-sessions --output json | grep -q by_user"
+        timeout_s: 20
+        retries: 2
+    - id: "table-ttl"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws dynamodb describe-time-to-live --table-name acme-sessions --output json | grep -q ENABLED"
+        timeout_s: 20
+        retries: 2
+    - id: "sessions-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "sessions-infra"
+        file: "main.tf"
+        must_match: "global_secondary_index[\\s\\S]*ttl"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Every key used by the table OR its GSIs needs an attribute block — and nothing else does."
+  - "TTL is enabled per-attribute; the attribute holds epoch seconds."
+  - "describe-table for the GSI, describe-time-to-live for TTL — two calls, two criteria."

@@ -1,0 +1,118 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "502-timed-startup-break"
+  title: "Gateway-cfg crash-loops after a mid-shift change"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "A change lands on the clock and breaks the startup command. Roll it back and codify."
+  tags: ["kubernetes", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-7009"
+    priority: "P2"
+    issue_type: "Incident"
+    title: "gateway-cfg CrashLoopBackOff appeared mid-shift — a change broke startup"
+    labels: ["kubernetes", "sim-clock", "crashloopbackoff", "configuration"]
+    body: |
+      Issue: gateway-cfg was healthy, then began crash-looping. The pods print a FATAL at startup. No deploy is on the board — a live change broke the boot command.
+
+      Environment: Acme Retail primary cluster, namespace default; gateway-cfg.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=gateway-cfg -w — catch the CrashLoop transition.
+      2. kubectl logs <pod> --previous — the FATAL.
+      3. Roll the workload back to its known-good spec and codify.
+
+      Expected Behavior: gateway-cfg on its known-good spec, 2/2 Ready, HTTP 200; codified.
+
+      Immediate Remediation Required: Restore the good spec and commit it.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "gateway-cfg"
+      path: "repo/gateway-cfg"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7502
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ApplyManifest"
+        at_sim_h: 0.03
+        params:
+          manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: gateway-cfg\n  namespace: default\n  labels: { app: gateway-cfg }\nspec:\n  replicas: 2\n  selector:\n    matchLabels: { app: gateway-cfg }\n  template:\n    metadata:\n      labels: { app: gateway-cfg }\n    spec:\n      containers:\n        - name: gateway-cfg\n          image: nginx:1.27-alpine\n          command: [\"/bin/sh\",\"-c\"]\n          args:\n            - |\n              echo \"FATAL: feature flags service unreachable\" >&2; exit 1\n          ports: [{ containerPort: 80 }]\n          resources:\n            requests: { cpu: \"25m\", memory: \"32Mi\" }\n            limits: { cpu: \"200m\", memory: \"128Mi\" }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: gateway-cfg\n  namespace: default\n  labels: { app: gateway-cfg }\nspec:\n  selector: { app: gateway-cfg }\n  ports:\n    - { name: http, port: 80, targetPort: 80, protocol: TCP }\n  type: ClusterIP\n"
+          revert_manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: gateway-cfg\n  namespace: default\n  labels: { app: gateway-cfg }\nspec:\n  replicas: 2\n  selector:\n    matchLabels: { app: gateway-cfg }\n  template:\n    metadata:\n      labels: { app: gateway-cfg }\n    spec:\n      containers:\n        - name: gateway-cfg\n          image: nginx:1.27-alpine\n          ports: [{ containerPort: 80 }]\n          readinessProbe:\n            httpGet: { path: \"/\", port: 80 }\n            initialDelaySeconds: 2\n            periodSeconds: 3\n            failureThreshold: 2\n          resources:\n            requests: { cpu: \"25m\", memory: \"32Mi\" }\n            limits: { cpu: \"200m\", memory: \"128Mi\" }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: gateway-cfg\n  namespace: default\n  labels: { app: gateway-cfg }\nspec:\n  selector: { app: gateway-cfg }\n  ports:\n    - { name: http, port: 80, targetPort: 80, protocol: TCP }\n  type: ClusterIP\n"
+  faults:
+    - key: "502-timed-startup-break-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "502-timed-startup-break-incident"
+    severity: "P2"
+    symptom_probes: ["gateway-cfg-http-200", "gateway-cfg-ready"]
+    root_cause_probes: ["gateway-cfg-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "gateway-cfg-http-200"
+      kind: "http"
+      params:
+        url: "http://gateway-cfg.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "gateway-cfg-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "gateway-cfg"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "gateway-cfg-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "gateway-cfg"
+        file: "k8s/app.yaml"
+        must_match: "known-good OPS-7009"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    reliability_over_time: 0.1
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Broken mid-shift — watch for the CrashLoop transition."
+  - "Previous logs show the FATAL; roll back to the known-good spec."
+  - "Commit the good spec so a reconcile can't re-break it."

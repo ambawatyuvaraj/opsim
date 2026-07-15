@@ -1,0 +1,1 @@
+Two bugs stacked: cron wasn't running AND the /etc/cron.d entry was malformed (system crontabs need a user field; */0 is invalid). Check `systemctl is-active cron` and `grep CRON /var/log/syslog` — cron logs its parse refusals. Fix the entry, enable the daemon, and prove it fires rather than trusting the schedule.

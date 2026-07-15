@@ -1,0 +1,14 @@
+[Unit]
+Description=Acme Web (demo host service)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/acme/web.env
+ExecStart=/usr/bin/python3 /opt/acme/acme-web.py
+Restart=on-failure
+RestartSec=2
+User=acme
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,19 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: reindex
+  namespace: default
+spec:
+  parallelism: 10
+  completions: 4
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: worker
+          image: alpine:3.21
+          command: ["sh", "-c", "echo indexing shard; sleep 2; echo done"]
+          resources:
+            requests: { cpu: "1", memory: "32Mi" }
+            limits: { cpu: "1", memory: "64Mi" }

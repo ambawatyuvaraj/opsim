@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: landing
+  namespace: default
+  labels: { app: landing }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: landing }
+  template:
+    metadata:
+      labels: { app: landing }
+    spec:
+      containers:
+        - name: landing
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts:
+            - { name: conf, mountPath: /etc/nginx/conf.d, readOnly: true }
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: conf
+          configMap: { name: landing-nginx }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: landing
+  namespace: default
+  labels: { app: landing }
+spec:
+  selector: { app: landing }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: TCP }
+  type: ClusterIP

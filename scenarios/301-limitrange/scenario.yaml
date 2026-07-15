@@ -1,0 +1,111 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "301-limitrange"
+  title: "Estimator pods unschedulable after the 'defaults' rollout"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A well-intentioned LimitRange gives every container 8 CPUs by default. The node disagrees."
+  tags: ["limitrange", "capacity"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4939"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Estimator Pending — namespace LimitRange defaults exceed any node"
+    labels: ["limitrange", "scheduling", "defaults"]
+    body: |
+      Issue: Estimator pods have been Pending since the platform team shipped namespace 'sane defaults'. The app declares no resources — so it inherits the LimitRange defaults: 8 CPU / 8Gi per container.
+
+      Environment: Acme Retail primary cluster (single node), namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=estimator — Pending.
+      2. kubectl describe pod — Insufficient cpu. But the app never asked for CPU… did it?
+      3. kubectl get limitrange -n default -o yaml — read what 'defaults' means here.
+      4. kubectl get pod <p> -o jsonpath='{.spec.containers[0].resources}' — the defaults were injected.
+
+      Expected Behavior: LimitRange defaults sized for the fleet; estimator schedules and serves 200.
+
+      Immediate Remediation Required: Right-size the LimitRange (defaults are for safety, not fantasy), re-roll the workload, commit the corrected policy to the platform repo.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "estimator"
+      path: "repo/estimator"
+  apply:
+    - "manifests/00-limitrange.yaml"
+    - "manifests/10-app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2301
+
+sim:
+  controllers: []
+  faults:
+    - key: "301-limitrange-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "301-limitrange-incident"
+    severity: "P2"
+    symptom_probes: ["estimator-http-200", "estimator-ready"]
+    root_cause_probes: ["estimator-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "estimator-http-200"
+      kind: "http"
+      params:
+        url: "http://estimator.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "estimator-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "estimator"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "estimator-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "estimator"
+        file: "platform/limitrange.yaml"
+        must_match: "cpu: \"50m\""
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "The pod requests resources nobody wrote. Where do injected defaults come from?"
+  - "kubectl get limitrange. Policy objects act at admission — invisible in your YAML."
+  - "Fix the policy, then restart the workload so admission runs again."

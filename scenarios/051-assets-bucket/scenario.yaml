@@ -1,0 +1,107 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "051-assets-bucket"
+  title: "Provision the static-assets bucket with lifecycle and versioning"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "A real S3 bucket the CDN team can trust: versioned, tagged, and self-cleaning."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-410"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-410: Provision versioned static-assets S3 bucket with 30-day noncurrent expiry"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want the static-assets bucket provisioned as code with versioning and a lifecycle rule,
+      So that asset rollbacks are possible, storage does not grow unbounded, and the config is reproducible.
+
+      Workspace: the `assets-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - S3 bucket `acme-static-assets` exists with versioning ENABLED.
+      - Lifecycle rule `expire-noncurrent` expires NONCURRENT versions after 30 days.
+      - Bucket tagged Team=platform.
+      - Module pushed to the repo (outputs: bucket name).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "assets-infra"
+      path: "repo/assets-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3051
+
+sim:
+  controllers: []
+  faults:
+    - key: "051-assets-bucket-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "051-assets-bucket-incident"
+    severity: "P2"
+    symptom_probes: ["assets-versioned", "assets-lifecycle"]
+    root_cause_probes: ["assets-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "assets-versioned"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws s3api get-bucket-versioning --bucket acme-static-assets --output text | grep -q Enabled"
+        timeout_s: 20
+        retries: 2
+    - id: "assets-lifecycle"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws s3api get-bucket-lifecycle-configuration --bucket acme-static-assets --output json | grep -q expire-noncurrent"
+        timeout_s: 20
+        retries: 2
+    - id: "assets-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "assets-infra"
+        file: "main.tf"
+        must_match: "aws_s3_bucket_lifecycle_configuration"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "Three resources in provider v5: bucket, versioning, lifecycle — separate resources, not inline blocks."
+  - "Lifecycle rules need a filter block (even empty) and a status."
+  - "Verify yourself: get-bucket-versioning and get-bucket-lifecycle-configuration."
+  - "Push the module — unversioned infrastructure code is an oxymoron."

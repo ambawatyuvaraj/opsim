@@ -1,0 +1,165 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "550-cascade-outage"
+  title: "Storefront degrades, then degrades again — cause unclear"
+  level: staff
+  roles: ["devops", "sre"]
+  estimated_minutes: 55
+  summary: "Two dependencies fail in sequence on the clock while a recently-restarted service distracts. Triage the waves, fix BOTH real faults, ignore the decoy."
+  tags: ["triage", "multi-fault", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-7040"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Storefront partial outage worsening in waves — multiple dependencies, unclear root cause"
+    labels: ["triage", "cascade", "multi-fault", "red-herring", "production-issue"]
+    body: |
+      Issue: Storefront error rate climbed, you started digging, and then it got WORSE — a second wave. Recent activity touched several services (a payments restart, capacity changes). The alert points at the edge; the edge is probably innocent.
+
+      Environment: Acme Retail primary cluster, namespace default; storefront → inventory (/) and recommender (/reco); payments nearby.
+
+      Steps to Reproduce / Logs:
+      1. Reproduce: curl the storefront / and /reco — which hops fail?
+      2. Watch it evolve: `kubectl get deploy -w`. A SECOND dependency drops after the first — this is a cascade, not one fault.
+      3. Enumerate what changed; separate 'changed' from 'broke'. Verify the recently-restarted payments is genuinely fine before spending time on it.
+      4. Restore BOTH failed dependencies to baseline; leave the decoy alone.
+
+      Expected Behavior: storefront serves 200 on BOTH / and /reco; both real dependencies restored to baseline; the red-herring confirmed healthy and untouched.
+
+      Immediate Remediation Required: Restore inventory AND recommender to baseline (both dropped in waves); ignore payments.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "storefront"
+      path: "repo/storefront"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-inventory.yaml"
+    - "manifests/06-recommender.yaml"
+    - "manifests/07-payments.yaml"
+    - "manifests/10-storefront.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7550
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ScaleTo"
+        at_sim_h: 0.02
+        params:
+          namespace: "default"
+          deployment: "inventory"
+          replicas: 0
+          restore_replicas: 2
+    - name: "TimedFault"
+      params:
+        injector: "ScaleTo"
+        at_sim_h: 0.025
+        params:
+          namespace: "default"
+          deployment: "recommender"
+          replicas: 0
+          restore_replicas: 2
+  faults:
+    - key: "550-cascade-outage-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "550-cascade-outage-incident"
+    severity: "P1"
+    symptom_probes: ["storefront-http-200", "storefront-reco-200", "inventory-ready", "recommender-ready"]
+    root_cause_probes: ["storefront-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "storefront-http-200"
+      kind: "http"
+      params:
+        url: "http://storefront.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "storefront-reco-200"
+      kind: "http"
+      params:
+        url: "http://storefront.default.svc.cluster.local/reco"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "inventory-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "inventory"
+        namespace: "default"
+        assert: "status.readyReplicas >= 2"
+        retries: 3
+        timeout_s: 8
+    - id: "recommender-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "recommender"
+        namespace: "default"
+        assert: "status.readyReplicas >= 2"
+        retries: 3
+        timeout_s: 8
+    - id: "payments-healthy"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "payments"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "storefront-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "storefront"
+        file: "k8s/inventory.yaml"
+        must_match: "pinned OPS-7040"
+  weights:
+    availability: 0.2
+    mttr: 0.1
+    error_budget_burn: 0.2
+    reliability_over_time: 0.2
+    infra_correctness: 0.05
+    automation_quality: 0.25
+
+hints:
+  - "The alert is at the edge; the edge is likely innocent. Trace / and /reco separately."
+  - "It got WORSE after you started — a SECOND fault landed. This is a cascade, not one bug."
+  - "Restore BOTH failed dependencies; verify the recently-restarted payments is fine and leave it."
+  - "Pin a baseline in the repo so the fix holds."

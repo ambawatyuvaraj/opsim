@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: metricsdb
+  namespace: default
+spec:
+  serviceName: metricsdb
+  replicas: 1
+  selector:
+    matchLabels: { app: metricsdb }
+  template:
+    metadata:
+      labels: { app: metricsdb }
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - { name: POSTGRES_PASSWORD, value: "acme-db-local" }
+            - { name: PGDATA, value: "/var/lib/postgresql/data/pgdata" }
+          ports: [{ containerPort: 5432 }]
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 3
+            periodSeconds: 3
+          resources:
+            requests: { cpu: "50m", memory: "96Mi" }
+            limits: { cpu: "500m", memory: "384Mi" }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        storageClassName: io2-encrypted
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests: { storage: 1Gi }

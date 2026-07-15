@@ -1,0 +1,11 @@
+name: ci
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: unit tests
+        run: |
+          echo "running payments unit tests"
+          # migration placeholder: the real suite was never wired back up
+          false

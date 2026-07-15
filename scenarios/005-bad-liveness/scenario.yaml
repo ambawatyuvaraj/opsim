@@ -1,0 +1,121 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "005-bad-liveness"
+  title: "Basket service restarts every few seconds"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "Basket pods serve fine for seconds, then get killed. Again. And again."
+  tags: ["kubernetes", "livenessprobe", "restarts"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4923"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Basket service killed every few seconds — restart counts climbing"
+    labels: ["kubernetes", "livenessprobe", "restart-loop", "production-issue"]
+    body: |
+      Issue: Users lose their baskets constantly. Basket pods serve correctly for a
+      few seconds, then get killed and restarted — the application is NOT crashing;
+      something is killing healthy containers. Restart counts grow without bound.
+
+      Environment: Acme Retail primary cluster, namespace default, service basket:80.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=basket — RESTARTS increments every ~30 seconds.
+      2. kubectl describe pod <pod-name> — Last State: Terminated; read WHO terminated
+         it and WHY in the events (hint: it is the kubelet, acting on configuration).
+      3. Compare the probe configuration against the port the container actually
+         listens on.
+
+      Expected Behavior: pods stay Running with zero restarts under normal operation;
+      2/2 replicas Ready continuously.
+
+      Immediate Remediation Required: stop the kill loop, then commit the corrected
+      probe configuration — this exact YAML is about to be copied to three other
+      services by the template repo.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "basket"
+      path: "repo/basket"
+  apply:
+    - "manifests/basket.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1005
+
+sim:
+  controllers: []
+  faults:
+    - key: "005-bad-liveness-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "005-bad-liveness-incident"
+    severity: "P1"
+    symptom_probes: ["basket-http-200", "basket-replicas-ready"]
+    root_cause_probes: ["basket-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "basket-http-200"
+      kind: "http"
+      params:
+        url: "http://basket.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "basket-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "basket"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "basket-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "basket"
+        file: "k8s/basket.yaml"
+        must_match: "livenessProbe:[\\s\\S]{0,60}port:\\s*80\\b"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "Restart count climbs but the app isn't crashing. Who else can kill a container?"
+  - "Describe a pod: the kubelet is killing it. Read WHY in the events."
+  - "Liveness probe failing — against which port does it check, and where does the app actually listen?"
+  - "Align the probe with reality, roll out, commit."

@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: compare-exp
+  namespace: default
+  labels: { app: compare-exp }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: compare, variant: exp }
+  template:
+    metadata:
+      labels: { app: compare, variant: exp }
+    spec:
+      containers:
+        - name: compare-exp
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts:
+            - { name: conf, mountPath: /etc/nginx/conf.d, readOnly: true }
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: conf
+          configMap: { name: compare-exp-nginx }

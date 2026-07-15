@@ -1,0 +1,118 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "013-secret-key"
+  title: "Billing worker won't boot after credential rotation"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "Billing pods error at container-create. The secret was 'rotated' last night."
+  tags: ["kubernetes", "secret", "createcontainerconfigerror"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "SEC"
+    name: "Security Operations"
+  ticket:
+    key: "SEC-5031"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Billing halted after credential rotation — pods failing at start"
+    labels: ["secrets-management", "rotation", "createcontainerconfigerror"]
+    body: |
+      Issue: Billing stopped processing at 03:20 UTC, immediately after the
+      scheduled quarterly credential rotation. Pods fail with
+      CreateContainerConfigError and the payment queue is backing up.
+
+      Environment: Acme Retail primary cluster, namespace default; secret billing-keys.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=billing — CreateContainerConfigError.
+      2. kubectl describe pod <pod-name> — the error names the exact secret key the
+         container demands.
+      3. kubectl get secret billing-keys -o yaml — compare the keys that exist
+         against the key the Deployment references. The rotation renamed something.
+
+      Expected Behavior: billing pods start, mount their credential, serve HTTP 200,
+      and process the queue.
+
+      Immediate Remediation Required: align the Deployment's secretKeyRef with the
+      rotated secret (or restore the agreed key name), commit the fix, and flag the
+      rotation runbook so the key-name contract is explicit next quarter.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "billing"
+      path: "repo/billing"
+  apply:
+    - "manifests/00-secret.yaml"
+    - "manifests/10-billing.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1013
+
+sim:
+  controllers: []
+  faults:
+    - key: "013-secret-key-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "013-secret-key-incident"
+    severity: "P1"
+    symptom_probes: ["billing-http-200", "billing-replicas-ready"]
+    root_cause_probes: ["billing-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+    audit_on_mitigate: true
+
+evaluation:
+  probes:
+    - id: "billing-http-200"
+      kind: "http"
+      params:
+        url: "http://billing.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "billing-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "billing"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "billing-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "billing"
+        file: "k8s/billing.yaml"
+        must_match: "key:\\s*API_KEY\\b"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    infra_correctness: 0.15
+    automation_quality: 0.2
+    security_posture: 0.2
+
+hints:
+  - "Describe the pod. The error names exactly what's missing."
+  - "Compare the env's secretKeyRef with the keys the Secret actually has (`kubectl get secret billing-keys -o yaml`)."
+  - "The rotation renamed the key. Point the Deployment at the right one — or agree on the contract and fix the secret. Commit either way."

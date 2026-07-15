@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: uploads
+  namespace: default
+  labels: { app: uploads }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: uploads }
+  template:
+    metadata:
+      labels: { app: uploads }
+    spec:
+      containers:
+        - name: uploads
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          volumeMounts:
+            - { name: data, mountPath: /data }
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: uploads-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: uploads
+  namespace: default
+  labels: { app: uploads }
+spec:
+  selector: { app: uploads }
+  ports:
+    - { name: http, port: 80, targetPort: 80 }
+  type: ClusterIP

@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "407-backup-host"
+  title: "Nightly backups have silently failed for 11 days"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "The database was renamed in the consolidation. The backup job kept dumping from the old name — and nobody watched it fail."
+  tags: ["postgres", "backup"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4962"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "orders backup job failing since the DB rename — dumping from a host that no longer exists"
+    labels: ["postgres", "backup", "pg_dump", "silent-failure"]
+    body: |
+      Issue: The audit found the last successful orders backup is 11 days old — exactly when the DB service was renamed from ordersdb-primary to ordersdb. The backup Job has failed every night since: could not translate host name.
+
+      Environment: Acme Retail primary cluster; backup Job backup-manual, target ordersdb.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get jobs — backup-manual Failed.
+      2. kubectl logs job/backup-manual — could not translate host name 'ordersdb-primary...'.
+      3. kubectl get svc — what is the database's service actually called since the consolidation?
+
+      Expected Behavior: a backup Job completes: pg_dump succeeds against the live service, BACKUP_OK logged.
+
+      Immediate Remediation Required: Fix the host (Jobs are immutable: delete + re-create), confirm a successful dump, commit the corrected job — and add backup-success monitoring so 11 silent days can never happen again.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "backups"
+      path: "repo/backups"
+  apply:
+    - "manifests/05-db.yaml"
+    - "manifests/10-backup.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2407
+
+sim:
+  controllers: []
+  faults:
+    - key: "407-backup-host-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "407-backup-host-incident"
+    severity: "P1"
+    symptom_probes: ["backup-succeeded"]
+    root_cause_probes: ["backups-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "backup-succeeded"
+      kind: "k8s-resource"
+      params:
+        group: "batch"
+        version: "v1"
+        resource: "jobs"
+        name: "backup-manual"
+        namespace: "default"
+        assert: "status.succeeded >= 1"
+        retries: 3
+        timeout_s: 10
+    - id: "ordersdb-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "ordersdb"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "backups-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "backups"
+        file: "k8s/backup-job.yaml"
+        must_match: "-h ordersdb\\.default"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "Read the job's logs; DNS says the old name plainly."
+  - "Renames ripple. grep every consumer of the old hostname."
+  - "A backup that fails silently is worse than no backup — it lies. Monitor completions."

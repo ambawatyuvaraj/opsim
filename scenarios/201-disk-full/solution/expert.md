@@ -1,0 +1,1 @@
+`du -xh / | sort -rh | head` is the fastest path to the culprit — the -x keeps you on one filesystem. Clearing the file fixes the symptom; the ROOT cause is the missing rotation. Install a logrotate policy so this class of incident can't recur — that's the difference between a fix and a mitigation.

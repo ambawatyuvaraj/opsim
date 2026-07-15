@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "210-upstream-port"
+  title: "Store locator 502 — someone 'knew' geo runs on 8443"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "The upstream hostname is right. The port is folklore."
+  tags: ["proxy", "networking"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-4961"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Store locator 502 — proxy targets a port geo never exposed"
+    labels: ["proxy", "upstream", "port"]
+    body: |
+      Issue: Store locator 502s on every request since its config was 'aligned with the security standard' (https ports everywhere). geo has never listened on 8443.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. curl storelocator — 502.
+      2. kubectl get svc geo — which port does the Service actually expose?
+      3. From a pod: curl geo.default.svc.cluster.local:80/ works; :8443 refuses.
+
+      Expected Behavior: proxy targets the port geo exposes; 200 end to end.
+
+      Immediate Remediation Required: Fix the upstream port in the repo config, restart, commit.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "storelocator"
+      path: "repo/storelocator"
+  apply:
+    - "manifests/00-geo.yaml"
+    - "manifests/05-conf.yaml"
+    - "manifests/10-app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-conf-fixed.yaml"]
+    restart: ["storelocator"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2210
+
+sim:
+  controllers: []
+  faults:
+    - key: "210-upstream-port-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "210-upstream-port-incident"
+    severity: "P2"
+    symptom_probes: ["storelocator-http-200"]
+    root_cause_probes: ["storelocator-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "storelocator-http-200"
+      kind: "http"
+      params:
+        url: "http://storelocator.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "storelocator-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "storelocator"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "storelocator-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "storelocator"
+        file: "k8s/conf.yaml"
+        must_match: "geo\\.default\\.svc\\.cluster\\.local:80"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "502 = upstream unreachable. Test the upstream target yourself, port included."
+  - "kubectl get svc geo answers the only question that matters here."

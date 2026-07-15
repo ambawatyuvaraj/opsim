@@ -1,0 +1,114 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "006-pending-resources"
+  title: "Reports service never schedules"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "The reports pod sits Pending forever after a 'performance tuning' change."
+  tags: ["kubernetes", "scheduling", "resources", "pending"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4931"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Reports pod unschedulable after resource 'tuning' — finance blocked"
+    labels: ["scheduling", "resources", "pending", "kubernetes"]
+    body: |
+      Issue: Finance cannot pull month-end reports. The reports pod has been Pending
+      for hours and will never schedule. Yesterday a well-meaning change (#7815)
+      "tuned resource requests for performance".
+
+      Environment: Acme Retail primary cluster (single node), namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=reports — STATUS Pending, 0/1 Ready.
+      2. kubectl describe pod <pod-name> — the scheduler states the exact reason
+         under Events (Insufficient cpu / Insufficient memory).
+      3. kubectl describe node — compare Allocatable against what the pod requests.
+
+      Expected Behavior: reports schedules on the existing node, becomes Ready, and
+      serves HTTP 200; requests sized to observed usage, not aspiration.
+
+      Immediate Remediation Required: right-size requests/limits so the pod fits
+      real capacity, roll out, and commit the sane values with a comment explaining
+      the sizing rationale.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "reports"
+      path: "repo/reports"
+  apply:
+    - "manifests/reports.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1006
+
+sim:
+  controllers: []
+  faults:
+    - key: "006-pending-resources-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "006-pending-resources-incident"
+    severity: "P2"
+    symptom_probes: ["reports-http-200", "reports-replicas-ready"]
+    root_cause_probes: ["reports-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "reports-http-200"
+      kind: "http"
+      params:
+        url: "http://reports.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "reports-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "reports"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "reports-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "reports"
+        file: "k8s/reports.yaml"
+        must_match: "cpu:\\s*\"25m\""
+  weights:
+    availability: 0.5
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.1
+
+hints:
+  - "Pending means the scheduler can't place it. Describe the pod — the reason is spelled out."
+  - "Insufficient cpu/memory: compare the pod's requests with what the node actually has (`kubectl describe node`)."
+  - "Right-size the requests, re-apply, and commit the sane values."

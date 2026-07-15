@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "095-obs-mem-alert"
+  title: "Alert: high container memory — service unknown"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "The ticket is an ALERT with no pod name. You must use PromQL against real cAdvisor metrics to find the culprit, then fix its footprint."
+  tags: ["observability", "promql"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-5030"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "ContainerMemoryHigh firing — identify the workload from Prometheus and remediate"
+    labels: ["observability", "prometheus", "promql", "memory", "production-issue"]
+    body: |
+      Issue: PagerDuty alert ContainerMemoryHigh is firing for the primary cluster. No pod is named. Use the metrics — this is a Prometheus/PromQL exercise, not a kubectl-describe one.
+
+      Environment: Acme Retail primary cluster, namespace default; Prometheus scrapes cAdvisor.
+
+      Steps to Reproduce / Logs:
+      1. Open the Dashboards tab (Grafana) or query Prometheus: topk(3, container_memory_working_set_bytes{namespace="default"}) — which pod dominates?
+      2. The culprit warms an oversized in-memory buffer (WARM_MB). Confirm the working set in the graph.
+      3. Reduce the footprint to the documented steady-state and confirm the metric drops.
+
+      Expected Behavior: the offending workload's working set is back under the alert threshold (verified in Prometheus).
+
+      Immediate Remediation Required: Right-size the buffer config in the repo, roll out, and confirm container_memory_working_set_bytes falls below the threshold.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "analytics"
+      path: "repo/analytics"
+  apply:
+    - "manifests/00-app.yaml"
+    - "manifests/10-deploy.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3095
+
+sim:
+  controllers: []
+  faults:
+    - key: "095-obs-mem-alert-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "095-obs-mem-alert-incident"
+    severity: "P1"
+    symptom_probes: ["analytics-mem-ok"]
+    root_cause_probes: ["analytics-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "analytics-mem-ok"
+      kind: "prom"
+      params:
+        query: "max(container_memory_working_set_bytes{namespace=\"default\",pod=~\"analytics.*\",container!=\"\"}) / 1024 / 1024"
+        op: "<"
+        threshold: 160
+        empty_ok: false
+        timeout_s: 10
+        retries: 4
+    - id: "analytics-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "analytics"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "analytics-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "analytics"
+        file: "k8s/deploy.yaml"
+        must_match: "value: \"48\""
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.1
+    infra_correctness: 0.15
+    automation_quality: 0.25
+
+hints:
+  - "Don't kubectl-describe your way through 30 pods. Query Prometheus: topk on container_memory_working_set_bytes."
+  - "The Dashboards tab has Grafana wired to the same Prometheus."
+  - "The culprit's config warms an oversized buffer. Right-size it and watch the metric fall."

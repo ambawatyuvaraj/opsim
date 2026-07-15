@@ -1,0 +1,114 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "520-timed-dns-outage"
+  title: "Cluster DNS goes dark mid-shift — everything by name fails"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 40
+  summary: "CoreDNS stops serving on the clock. Diagnose that it's DNS (not the app), restore it, verify resolution end to end."
+  tags: ["dns", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-7021"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Cluster-wide name resolution failing since mid-shift — CoreDNS not serving"
+    labels: ["coredns", "dns", "sim-clock", "production-issue"]
+    body: |
+      Issue: Around mid-shift, services began failing to reach each other by name. Individual pods are healthy; the catalogue → pricing call 502s. It smells like DNS, not the apps.
+
+      Environment: Acme Retail primary cluster; CoreDNS in kube-system.
+
+      Steps to Reproduce / Logs:
+      1. From the probe/app pod: getent hosts pricing.default.svc.cluster.local — hangs/fails.
+      2. kubectl -n kube-system get deploy coredns — is it serving? How many replicas NOW vs at shift start?
+      3. Restore CoreDNS and verify resolution, then the app path.
+
+      Expected Behavior: CoreDNS serving again; names resolve; catalogue serves 200 end to end.
+
+      Immediate Remediation Required: Restore CoreDNS to its baseline and confirm resolution + the app path.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "catalogue"
+      path: "repo/catalogue"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-pricing.yaml"
+    - "manifests/10-app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7520
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "DNSBreak"
+        at_sim_h: 0.03
+        params:
+          restore_replicas: 2
+  faults:
+    - key: "520-timed-dns-outage-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "520-timed-dns-outage-incident"
+    severity: "P1"
+    symptom_probes: ["catalogue-dns", "catalogue-http-200"]
+    root_cause_probes: ["catalogue-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "catalogue-dns"
+      kind: "dns"
+      params:
+        host: "pricing.default.svc.cluster.local"
+        timeout_s: 6
+        retries: 3
+    - id: "catalogue-http-200"
+      kind: "http"
+      params:
+        url: "http://catalogue.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "catalogue-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "catalogue"
+        file: "OPSNOTES.md"
+        must_match: "NET-7021"
+  weights:
+    availability: 0.1
+    error_budget_burn: 0.05
+    mttr: 0.25
+    reliability_over_time: 0.15
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "Pods healthy, calls-by-name failing: bisect DNS vs app. getent from a pod."
+  - "kube-system/coredns — is it even running? Compare replicas to baseline."
+  - "Restore CoreDNS, verify getent, then the app path; note a PDB follow-up."

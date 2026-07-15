@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: partsfinder-nginx
+  namespace: default
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location / {
+        resolver 10.96.0.10 valid=5s;
+        set $upstream http://suppliers.acme.internal;
+        proxy_pass $upstream;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 3s;
+      }
+      location /healthz { return 200 'ok'; }
+    }

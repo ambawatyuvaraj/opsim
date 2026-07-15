@@ -1,0 +1,38 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tracking
+  namespace: default
+  labels: { app: tracking }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: tracking }
+  template:
+    metadata:
+      labels: { app: tracking }
+    spec:
+      containers:
+        - name: tracking
+          image: nginx:1.27-alpine
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tracking
+  namespace: default
+  labels: { app: tracking }
+spec:
+  selector: { app: tracking }
+  ports:
+    - { name: http, port: 80, targetPort: 80, protocol: UDP }
+  type: ClusterIP

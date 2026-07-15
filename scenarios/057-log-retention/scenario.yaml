@@ -1,0 +1,105 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "057-log-retention"
+  title: "Provision service log groups with enforced retention"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "Unbounded log retention is an unbounded bill. Provision the groups with limits before the services ship."
+  tags: ["terraform", "iac", "aws"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "INFRA"
+    name: "Infrastructure & Platforms"
+  ticket:
+    key: "INFRA-416"
+    priority: "P2"
+    issue_type: "Story"
+    title: "INFRA-416: Create CloudWatch log groups for checkout/payments with 30-day retention"
+    labels: ["terraform", "aws", "infrastructure"]
+    body: |
+      As a Platform Engineer,
+      I want log groups for the checkout and payments services with 30-day retention, tagged by team,
+      So that log storage costs stay bounded and ownership is traceable.
+
+      Workspace: the `logging-infra` repo is seeded into your environment with a
+      pre-wired `provider.tf` (Acme cloud sandbox; `terraform` and `aws` CLI both
+      work from your shell). Write `main.tf`, apply it, verify it with the aws CLI,
+      push it.
+
+      Acceptance Criteria:
+      - Log group `/acme/services/checkout` exists with retentionInDays 30.
+      - Log group `/acme/services/payments` exists with retentionInDays 30.
+      - Both tagged Team appropriately (checkout, payments).
+      - Module pushed (outputs: group names).
+    reported_by: "Platform Engineering Lead"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "logging-infra"
+      path: "repo/logging-infra"
+  apply:
+    - "manifests/placeholder.yaml"
+  aws: true
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3057
+
+sim:
+  controllers: []
+  faults:
+    - key: "057-log-retention-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "057-log-retention-incident"
+    severity: "P2"
+    symptom_probes: ["checkout-lg", "payments-lg"]
+    root_cause_probes: ["logging-code-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "checkout-lg"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws logs describe-log-groups --log-group-name-prefix /acme/services/checkout --output json | grep -q '\"retentionInDays\": 30'"
+        timeout_s: 20
+        retries: 2
+    - id: "payments-lg"
+      kind: "exec"
+      params:
+        target: "jump"
+        command: "aws logs describe-log-groups --log-group-name-prefix /acme/services/payments --output json | grep -q payments"
+        timeout_s: 20
+        retries: 2
+    - id: "logging-code-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "logging-infra"
+        file: "main.tf"
+        must_match: "retention_in_days\\s*=\\s*30"
+  weights:
+    availability: 0.3
+    mttr: 0.1
+    infra_correctness: 0.25
+    automation_quality: 0.35
+
+hints:
+  - "retention_in_days accepts specific values only (1,3,5,7,14,30,...) — 30 is on the list."
+  - "describe-log-groups echoes retentionInDays; no retention key means 'never expire' — the expensive default."

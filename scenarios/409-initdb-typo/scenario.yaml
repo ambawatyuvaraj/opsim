@@ -1,0 +1,110 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "409-initdb-typo"
+  title: "Events DB bootstraps, executes its init script, and dies"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "The image runs every file in docker-entrypoint-initdb.d and treats failure as fatal. One typo, no database."
+  tags: ["postgres", "bootstrap"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4975"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "eventsdb crash-looping — bootstrap SQL aborts the entrypoint"
+    labels: ["postgres", "initdb", "bootstrap"]
+    body: |
+      Issue: eventsdb never comes up. The postgres entrypoint initializes, runs the mounted bootstrap SQL, hits a syntax error, and exits — every restart repeats the cycle on a fresh empty volume.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=eventsdb — CrashLoopBackOff (slowish cycle: initdb runs each time).
+      2. kubectl logs <pod> --previous — the entrypoint shows the failing statement verbatim.
+      3. Compare with migration DATA-4934: same disease, different organ.
+
+      Expected Behavior: bootstrap completes, events table exists, pod Ready.
+
+      Immediate Remediation Required: Fix the SQL in the repo, apply the corrected ConfigMap, restart to re-bootstrap, verify the table, push.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "eventsdb"
+      path: "repo/eventsdb"
+  apply:
+    - "manifests/00-init.yaml"
+    - "manifests/10-db.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2409
+
+sim:
+  controllers: []
+  faults:
+    - key: "409-initdb-typo-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "409-initdb-typo-incident"
+    severity: "P2"
+    symptom_probes: ["events-table", "eventsdb-ready"]
+    root_cause_probes: ["eventsdb-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "events-table"
+      kind: "exec"
+      params:
+        namespace: "default"
+        pod_selector: "app=eventsdb"
+        command: "PGPASSWORD=acme-db-local psql -U postgres -d events -tAc \"select count(*) from events\""
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+    - id: "eventsdb-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "eventsdb"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "eventsdb-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "eventsdb"
+        file: "sql/01-schema.sql"
+        must_match: "CREATE TABLE events"
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.2
+
+hints:
+  - "The entrypoint prints the exact failing SQL before dying."
+  - "Ephemeral volume = the bad script replays on every restart. Fixing the pod fixes nothing; fix the script."
+  - "Update ConfigMap AND the repo mirror — they must not drift."

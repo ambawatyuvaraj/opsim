@@ -1,0 +1,120 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "072-cpu-saturation"
+  title: "Recommender latency spiking — CPU pegged, no traffic change"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "CPU pegs on the clock — real busy processes appear in the pod. Diagnose from process state, kill them, and cap it."
+  tags: ["cpu", "observability", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-5019"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Recommender CPU saturated mid-shift — runaway processes inside the pod"
+    labels: ["cpu", "saturation", "observability", "production-issue"]
+    body: |
+      Issue: Recommender p99 latency spiked and CPU is pegged at the limit. Request rate is flat (check Prometheus). Something is burning CPU INSIDE the pod that isn't request handling.
+
+      Environment: Acme Retail primary cluster, namespace default; recommender.
+
+      Steps to Reproduce / Logs:
+      1. kubectl top pod (or exec + `ps aux --sort=-%cpu | head`) — what is eating CPU?
+      2. Rule out load: is request rate actually up? (It isn't — that's the point.)
+      3. Find and stop the runaway processes; then ensure a limit caps the blast radius.
+
+      Expected Behavior: no runaway CPU consumers; the container has a CPU limit; readiness/latency recover.
+
+      Immediate Remediation Required: Kill the runaway processes now, and confirm the container declares a CPU limit in the repo (codified guard).
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "recommender"
+      path: "repo/recommender"
+  apply:
+    - "manifests/app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3072
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "CPUStarve"
+        at_sim_h: 0.05
+        params:
+          namespace: "default"
+          pod_selector: "app=recommender"
+          workers: 2
+  faults:
+    - key: "072-cpu-saturation-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "072-cpu-saturation-incident"
+    severity: "P1"
+    symptom_probes: ["recommender-cpu-calm"]
+    root_cause_probes: ["recommender-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "recommender-cpu-calm"
+      kind: "exec"
+      params:
+        command: "! grep -lq '[o]psim_cpuload' /proc/[0-9]*/cmdline 2>/dev/null"
+        expect_status: 0
+        timeout_s: 12
+        retries: 3
+        namespace: "default"
+        pod_selector: "app=recommender"
+    - id: "recommender-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "recommender"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "recommender-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "recommender"
+        file: "k8s/app.yaml"
+        must_match: "CPU limit enforced CAP-5019"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.1
+    infra_correctness: 0.15
+    automation_quality: 0.25
+
+hints:
+  - "`ps aux --sort=-%cpu` in the pod names the offenders."
+  - "Confirm it's NOT load — request rate is flat in Prometheus."
+  - "Kill them, then make sure a CPU limit is committed so it can't run away unbounded."

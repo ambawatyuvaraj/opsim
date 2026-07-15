@@ -1,0 +1,122 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "521-timed-dep-scaled"
+  title: "Search 502s appear mid-shift — a dependency lost capacity"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "A dependency loses capacity on the clock (a stale autoscaler policy). Restore it and pin the baseline so it holds."
+  tags: ["kubernetes", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "NET"
+    name: "Network & Traffic Engineering"
+  ticket:
+    key: "NET-7030"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Search 502 mid-shift — indexer dependency dropped to zero on its own"
+    labels: ["kubernetes", "dependency", "sim-clock", "autoscaler"]
+    body: |
+      Issue: Search started 502ing partway through the shift. Search itself is healthy — it's the indexer dependency that lost capacity, with no deploy on the board.
+
+      Environment: Acme Retail primary cluster, namespace default; search → indexer.
+
+      Steps to Reproduce / Logs:
+      1. curl the search service — 502.
+      2. kubectl get deploy indexer -w — when did it drop, and to what?
+      3. Restore the baseline and pin it so a reconcile can't drop it again.
+
+      Expected Behavior: indexer restored to baseline (2 replicas), search serving 200; baseline codified.
+
+      Immediate Remediation Required: Scale indexer back and pin the baseline in the repo (live-only recurs).
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: []
+  images: []
+  repos:
+    - name: "search"
+      path: "repo/search"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-indexer.yaml"
+    - "manifests/10-search.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7521
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ScaleTo"
+        at_sim_h: 0.03
+        params:
+          namespace: "default"
+          deployment: "indexer"
+          replicas: 0
+          restore_replicas: 2
+  faults:
+    - key: "521-timed-dep-scaled-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "521-timed-dep-scaled-incident"
+    severity: "P1"
+    symptom_probes: ["search-http-200", "indexer-ready"]
+    root_cause_probes: ["search-fix-in-repo"]
+    recurrence:
+      delay_sim: 540000000000
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "search-http-200"
+      kind: "http"
+      params:
+        url: "http://search.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "indexer-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "indexer"
+        namespace: "default"
+        assert: "status.readyReplicas >= 2"
+        retries: 3
+        timeout_s: 8
+    - id: "search-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "search"
+        file: "k8s/indexer.yaml"
+        must_match: "pinned NET-7030"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    reliability_over_time: 0.1
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Search is fine — what does it call? Watch that dependency with -w."
+  - "The dependency dropped to zero on its own; restore the baseline."
+  - "Pin the baseline in the repo — live-only scaling recurs."

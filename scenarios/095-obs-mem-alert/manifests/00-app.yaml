@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: analytics-app, namespace: default }
+data:
+  app.py: |
+    import http.server, os
+    MB = int(os.environ.get("WARM_MB","220"))
+    WARM = bytearray(MB*1024*1024)   # warms a big buffer — visible in cAdvisor
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            b=b"analytics ok\n"; self.send_response(200)
+            self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
+        def log_message(self,*a): pass
+    http.server.HTTPServer(("",8080),H).serve_forever()

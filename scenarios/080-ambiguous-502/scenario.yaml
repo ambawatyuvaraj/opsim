@@ -1,0 +1,115 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "080-ambiguous-502"
+  title: "Error rate up across the storefront — cause unknown"
+  level: staff
+  roles: ["devops", "sre"]
+  estimated_minutes: 50
+  summary: "The ticket names no subsystem. One dependency is genuinely misconfigured; another service was recently restarted but is fine. Triage the signals, ignore the red herring, fix the real cause."
+  tags: ["triage", "multi-signal"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-5601"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Storefront error rate elevated — multiple services touched recently, root cause unclear"
+    labels: ["triage", "multi-signal", "red-herring", "production-issue"]
+    body: |
+      Issue: Storefront error rate is elevated. On-call is unsure what broke. Recent activity touched several services (a payments restart, a catalog config change). The alert points at the storefront edge, but the storefront itself may be innocent.
+
+      Environment: Acme Retail primary cluster, namespace default; portal → catalog; payments in the same namespace.
+
+      Steps to Reproduce / Logs:
+      1. Reproduce: curl the portal service — 502. Is portal itself healthy? (Check its pods AND what it proxies to.)
+      2. Enumerate what changed: `kubectl get events`, restart annotations, config diffs. Not everything that changed is the cause.
+      3. Trace the actual request path from portal. Which hop fails, and why? Verify the RED HERRING (payments) is genuinely fine before spending time on it.
+
+      Expected Behavior: portal serves 200 end to end; the real misconfiguration fixed and codified; the red-herring service confirmed healthy and left alone.
+
+      Immediate Remediation Required: Find the real broken hop (not the recently-restarted one), fix it in the repo, verify end to end.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "portal"
+      path: "repo/portal"
+  apply:
+    - "manifests/00-conf.yaml"
+    - "manifests/05-catalog.yaml"
+    - "manifests/06-payments.yaml"
+    - "manifests/10-portal.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 3080
+
+sim:
+  controllers: []
+  faults:
+    - key: "080-ambiguous-502-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "080-ambiguous-502-incident"
+    severity: "P1"
+    symptom_probes: ["portal-http-200"]
+    root_cause_probes: ["portal-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "portal-http-200"
+      kind: "http"
+      params:
+        url: "http://portal.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 6
+        retries: 3
+        in_cluster: true
+    - id: "payments-healthy"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "payments"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "portal-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "portal"
+        file: "k8s/conf.yaml"
+        must_match: "catalog\\.default"
+  weights:
+    availability: 0.2
+    mttr: 0.1
+    error_budget_burn: 0.2
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "Reproduce first. Is the storefront actually the broken thing, or the messenger?"
+  - "List what changed — then separate 'changed' from 'broke'. A restart is not a bug."
+  - "Trace the request hop by hop. The failing hop names the upstream that doesn't resolve."
+  - "Confirm the red herring is fine and LEAVE IT. Fix the real config, commit, restart."

@@ -1,0 +1,120 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "512-timed-mem-obs"
+  title: "Reindex memory climbs after a mid-shift config bump"
+  level: senior
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "A config bump inflates the memory footprint on the clock. Confirm in Prometheus, right-size it back, codify."
+  tags: ["memory", "observability", "sim-clock"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-7024"
+    priority: "P1"
+    issue_type: "Incident"
+    title: "Reindex working-set climbing since a mid-shift change — PromQL to identify + right-size"
+    labels: ["memory", "observability", "sim-clock", "prometheus"]
+    body: |
+      Issue: Reindex memory alerting fired mid-shift. A config change bumped its warm-buffer size; the working set climbed. Confirm from Prometheus and right-size it.
+
+      Environment: Acme Retail primary cluster, namespace default; Prometheus scrapes cAdvisor.
+
+      Steps to Reproduce / Logs:
+      1. PromQL: container_memory_working_set_bytes{pod=~"reindex.*"} — it climbed after the change.
+      2. kubectl get deploy reindex -o yaml — the WARM_MB config that inflated.
+      3. Restore the documented footprint and confirm the metric falls; codify.
+
+      Expected Behavior: reindex working-set back under the threshold (verified in Prometheus); config codified.
+
+      Immediate Remediation Required: Right-size WARM_MB in the repo, roll out, confirm the metric drops.
+    reported_by: "Monitoring"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "reindex"
+      path: "repo/reindex"
+  apply:
+    - "manifests/00-app.yaml"
+    - "manifests/10-deploy.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 7512
+
+sim:
+  controllers:
+    - name: "TimedFault"
+      params:
+        injector: "ApplyManifest"
+        at_sim_h: 0.03
+        params:
+          manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: reindex\n  namespace: default\n  labels: { app: reindex }\nspec:\n  replicas: 1\n  selector:\n    matchLabels: { app: reindex }\n  template:\n    metadata:\n      labels: { app: reindex }\n    spec:\n      containers:\n        - name: reindex\n          image: python:3.12-alpine\n          command: [\"python\",\"/app/app.py\"]\n          ports: [{ containerPort: 8080 }]\n          env:\n            - { name: WARM_MB, value: \"240\" }\n          volumeMounts: [{ name: app, mountPath: /app }]\n          readinessProbe:\n            httpGet: { path: \"/\", port: 8080 }\n            initialDelaySeconds: 6\n            periodSeconds: 3\n            failureThreshold: 2\n          resources:\n            requests: { cpu: \"50m\", memory: \"64Mi\" }\n            limits: { cpu: \"500m\", memory: \"384Mi\" }\n      volumes:\n        - name: app\n          configMap: { name: reindex-app }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: reindex\n  namespace: default\n  labels: { app: reindex }\nspec:\n  selector: { app: reindex }\n  ports:\n    - { name: http, port: 80, targetPort: 8080, protocol: TCP }\n  type: ClusterIP\n"
+          revert_manifest: "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: reindex\n  namespace: default\n  labels: { app: reindex }\nspec:\n  replicas: 1\n  selector:\n    matchLabels: { app: reindex }\n  template:\n    metadata:\n      labels: { app: reindex }\n    spec:\n      containers:\n        - name: reindex\n          image: python:3.12-alpine\n          command: [\"python\",\"/app/app.py\"]\n          ports: [{ containerPort: 8080 }]\n          env:\n            - { name: WARM_MB, value: \"32\" }\n          volumeMounts: [{ name: app, mountPath: /app }]\n          readinessProbe:\n            httpGet: { path: \"/\", port: 8080 }\n            initialDelaySeconds: 6\n            periodSeconds: 3\n            failureThreshold: 2\n          resources:\n            requests: { cpu: \"50m\", memory: \"64Mi\" }\n            limits: { cpu: \"500m\", memory: \"384Mi\" }\n      volumes:\n        - name: app\n          configMap: { name: reindex-app }\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: reindex\n  namespace: default\n  labels: { app: reindex }\nspec:\n  selector: { app: reindex }\n  ports:\n    - { name: http, port: 80, targetPort: 8080, protocol: TCP }\n  type: ClusterIP\n"
+  faults:
+    - key: "512-timed-mem-obs-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "512-timed-mem-obs-incident"
+    severity: "P1"
+    symptom_probes: ["reindex-mem-ok"]
+    root_cause_probes: ["reindex-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  slo_objective: 0.99
+  probes:
+    - id: "reindex-mem-ok"
+      kind: "prom"
+      params:
+        query: "max(container_memory_working_set_bytes{namespace=\"default\",pod=~\"reindex.*\",container!=\"\"}) / 1024 / 1024"
+        op: "<"
+        threshold: 160
+        empty_ok: false
+        timeout_s: 10
+        retries: 4
+    - id: "reindex-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "reindex"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "reindex-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "reindex"
+        file: "k8s/deploy.yaml"
+        must_match: "right-sized CAP-7024"
+  weights:
+    availability: 0.25
+    mttr: 0.1
+    error_budget_burn: 0.15
+    reliability_over_time: 0.15
+    infra_correctness: 0.1
+    automation_quality: 0.25
+
+hints:
+  - "PromQL container_memory_working_set_bytes on reindex — it climbed after the change."
+  - "The WARM_MB config was inflated; restore the documented size."
+  - "Roll out and watch the metric fall; commit the right-sized config."

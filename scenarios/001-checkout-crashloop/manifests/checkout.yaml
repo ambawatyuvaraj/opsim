@@ -1,0 +1,87 @@
+# Applied to the scenario cluster at t0 in the BROKEN state.
+#
+# The breakage (real, not simulated): the last "rollout" left the Deployment reading its required
+# CHECKOUT_MODE value from ConfigMap key `mode`, but the ConfigMap only has key `MODE` (uppercase).
+# The keyRef is marked optional, so the container starts with CHECKOUT_MODE empty, the startup
+# check fails, the container exits 1, and Kubernetes puts it in CrashLoopBackOff. Real symptom,
+# reproducible with `kubectl get pods` / `kubectl logs --previous`.
+#
+# Intended fix: point the keyRef at `MODE` (or add a `mode` key to the ConfigMap), roll out, and
+# commit the change to the repo (the repo-check root-cause probe looks for key 'MODE' in HEAD).
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: checkout-config
+  namespace: default
+data:
+  # The value exists — under the key MODE. The Deployment below asks for `mode`. That mismatch is the bug.
+  MODE: "production"
+  LOG_LEVEL: "info"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: default
+  labels: { app: checkout }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: checkout }
+  template:
+    metadata:
+      labels: { app: checkout }
+    spec:
+      containers:
+        - name: checkout
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+          env:
+            - name: CHECKOUT_MODE
+              valueFrom:
+                configMapKeyRef:
+                  name: checkout-config
+                  key: mode          # BUG: should be MODE. Optional=true so the pod starts then crashes.
+                  optional: true
+            - name: LOG_LEVEL
+              valueFrom:
+                configMapKeyRef:
+                  name: checkout-config
+                  key: LOG_LEVEL
+                  optional: true
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if [ -z "$CHECKOUT_MODE" ]; then
+                echo "FATAL: CHECKOUT_MODE is empty — bad config rollout (expected a value from ConfigMap 'checkout-config')" >&2
+                exit 1
+              fi
+              echo "checkout starting in ${CHECKOUT_MODE} mode (log=${LOG_LEVEL})"
+              exec nginx -g 'daemon off;'
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests: { cpu: "50m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout
+  namespace: default
+  labels: { app: checkout }
+spec:
+  selector: { app: checkout }
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+  type: ClusterIP

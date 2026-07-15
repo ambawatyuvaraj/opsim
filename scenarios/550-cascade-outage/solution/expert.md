@@ -1,0 +1,1 @@
+Two things broke in WAVES (a cascade), and a recently-restarted service is a decoy. Reproduce both call paths (/ and /reco), watch the evolution with -w, and fix BOTH dependencies. Don't touch payments — 'changed' is not 'broke'. Pin at least one baseline so the fix is durable.

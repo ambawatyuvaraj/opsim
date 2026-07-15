@@ -1,0 +1,114 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "004-missing-configmap"
+  title: "Profile service stuck in ContainerCreating… then erroring"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "Profile pods can't start: something they need at boot doesn't exist."
+  tags: ["kubernetes", "configmap", "createcontainerconfigerror"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4912"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Profile pages 5xx — pods failing at container create"
+    labels: ["kubernetes", "configmap", "createcontainerconfigerror"]
+    body: |
+      Issue: Profile pages return 5xx sitewide. Profile pods cycle through
+      CreateContainerConfigError and never become Ready. Timing correlates with last
+      night's "cleanup of unused resources" (change #7802).
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=profile — pods present but not Ready.
+      2. kubectl describe pod <pod-name> — the event log names exactly which
+         referenced object cannot be found.
+      3. Compare what the Deployment consumes (envFrom) against what actually exists
+         in the namespace (kubectl get configmaps).
+
+      Expected Behavior: profile pods start, pass readiness on /, and serve HTTP 200.
+
+      Immediate Remediation Required: restore the missing dependency from the repo
+      (the repo is the source of truth — the cluster lost it, the repo didn't).
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "profile"
+      path: "repo/profile"
+  apply:
+    - "manifests/profile.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1004
+
+sim:
+  controllers: []
+  faults:
+    - key: "004-missing-configmap-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "004-missing-configmap-incident"
+    severity: "P2"
+    symptom_probes: ["profile-http-200", "profile-replicas-ready"]
+    root_cause_probes: ["profile-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "profile-http-200"
+      kind: "http"
+      params:
+        url: "http://profile.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "profile-replicas-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "profile"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "profile-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "profile"
+        file: "k8s/configmap.yaml"
+        must_match: "PROFILE_MODE"
+  weights:
+    availability: 0.5
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.1
+
+hints:
+  - "What state are the pods in? Describe one and read the events at the bottom."
+  - "CreateContainerConfigError: the container references something that doesn't exist in the cluster."
+  - "The repo has the resource the cleanup deleted. Compare k8s/ with what's actually in the cluster."
+  - "Re-apply the missing resource; the pods recover on their own."

@@ -1,0 +1,114 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "403-failed-migration"
+  title: "Refunds launch blocked — migration 0002 dies on a typo"
+  level: mid
+  roles: ["devops", "sre"]
+  estimated_minutes: 35
+  summary: "One transposed letter in DDL. The whole refunds launch is standing behind it."
+  tags: ["postgres", "migration"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "DATA"
+    name: "Data Platform"
+  ticket:
+    key: "DATA-4934"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Migration 0002 failing — refunds table never created, launch gate red"
+    labels: ["postgres", "migration", "schema", "release-blocker"]
+    body: |
+      Issue: The refunds feature launch is gated on schema migration 0002, which has failed all retries. The refunds table doesn't exist; the launch checklist is red; the migration Job has given up.
+
+      Environment: Acme Retail primary cluster; ordersdb (postgres), migration Job orders-migrate-0002.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get jobs — orders-migrate-0002 Failed.
+      2. kubectl logs job/orders-migrate-0002 — psql reports the exact syntax error and position.
+      3. Read migration 0002 in the repo. DDL is unforgiving about spelling.
+      4. Verify current DB state: does the refunds table exist? Does schema_migrations record 0002?
+
+      Expected Behavior: migration applies cleanly: refunds table exists, version 0002 recorded, Job Complete.
+
+      Immediate Remediation Required: Fix the DDL in the repo (migrations are code!), delete the failed Job, re-run it, verify table + version row, push the corrected migration.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "orders-migrations"
+      path: "repo/orders-migrations"
+  apply:
+    - "manifests/00-mig-cm.yaml"
+    - "manifests/05-db.yaml"
+    - "manifests/10-job.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2403
+
+sim:
+  controllers: []
+  faults:
+    - key: "403-failed-migration-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "403-failed-migration-incident"
+    severity: "P1"
+    symptom_probes: ["refunds-table", "migration-recorded"]
+    root_cause_probes: ["orders-migrations-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "refunds-table"
+      kind: "exec"
+      params:
+        namespace: "default"
+        pod_selector: "app=ordersdb"
+        command: "PGPASSWORD=acme-db-local psql -U postgres -d orders -tAc \"select count(*) from refunds\""
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+        output_match: "^0$"
+    - id: "migration-recorded"
+      kind: "exec"
+      params:
+        namespace: "default"
+        pod_selector: "app=ordersdb"
+        command: "PGPASSWORD=acme-db-local psql -U postgres -d orders -tAc \"select version from schema_migrations where version='0002'\""
+        expect_status: 0
+        timeout_s: 10
+        retries: 3
+        output_match: "0002"
+    - id: "orders-migrations-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "orders-migrations"
+        file: "migrations/0002_add_refunds.sql"
+        must_match: "CREATE TABLE refunds"
+  weights:
+    availability: 0.3
+    mttr: 0.15
+    error_budget_burn: 0.1
+    infra_correctness: 0.2
+    automation_quality: 0.25
+
+hints:
+  - "psql's error message includes the line and the offending token."
+  - "Fix the SOURCE migration, not the database by hand — the next environment replays the file."
+  - "Jobs are immutable: delete the failed one, re-create after fixing the ConfigMap."
+  - "Verify like a DBA: table exists AND the version row is recorded."

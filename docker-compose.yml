@@ -1,0 +1,118 @@
+# opsim local stack (Phase 0). See docs/SYSTEM_ARCHITECTURE.md §1.
+# Platform services only. Per-scenario infra (Kind clusters, jump, loadgen) is created at
+# runtime by the api through the Docker socket — NOT declared here.
+#
+# SECURITY: the api mounts the host Docker socket (root-equivalent locally, used deliberately —
+# ADR-002/003, SYSTEM_ARCHITECTURE §8). The api binds to localhost by default. Do not expose to a
+# network without a dedicated security design (hosted mode is out of scope for v1).
+
+services:
+  api:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    build: ./backend
+    environment:
+      API_ADDR: "0.0.0.0:8080"            # container-internal; published to localhost below
+      POSTGRES_URL: "postgres://opsim:opsim@postgres:5432/opsim?sslmode=disable"
+      REDIS_URL: "redis://redis:6379/0"
+      GITEA_URL: "http://gitea:3000"
+      REGISTRY_URL: "registry:5000"
+      DOCKER_HOST: "unix:///var/run/docker.sock"
+      SCENARIOS_DIR: "/scenarios"
+      KIND_NODE_IMAGE: "kindest/node:v1.30.0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock   # provisions Kind clusters (see note above)
+      - ./scenarios:/scenarios:ro
+    ports:
+      - "127.0.0.1:8081:8080"             # localhost only (host 8081: 8080 commonly taken, e.g. Open WebUI)
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      gitea: { condition: service_healthy }
+      registry: { condition: service_healthy }
+
+  # Build-only profile: produces the jump image the api instantiates per session
+  # (SYSTEM_ARCHITECTURE §1 category B). `make dev` builds it before `up`.
+  jump-image:
+    profiles: ["images"]
+    build: ./jump
+    image: opsim/jump:latest
+    command: ["true"]
+
+  hostbox-image:
+    profiles: ["images"]
+    build: ./hostbox
+    image: opsim/hostbox:latest
+    command: ["true"]
+
+  web:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:5173:80"               # dev; in prod the api may serve the built assets
+    depends_on:
+      - api
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: opsim
+      POSTGRES_PASSWORD: opsim
+      POSTGRES_DB: opsim
+    ports:
+      - "127.0.0.1:5433:5432"             # host access for integration tests (TESTING §1)
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opsim"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7
+    command: ["redis-server", "--save", "", "--appendonly", "no"]   # transient only (SYSTEM_ARCH §6)
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  gitea:
+    image: gitea/gitea:1.22
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__server__ROOT_URL: "http://localhost:3000/"
+      # Headless install (no web installer): required so the api can bootstrap
+      # the admin user + token via the gitea CLI at startup.
+      GITEA__security__INSTALL_LOCK: "true"
+      # Real CI (#6): Gitea Actions enabled so REL scenarios run genuine
+      # pipelines. The api starts + registers an act_runner at boot with a token
+      # it generates via the gitea CLI (infra.EnsureActionsRunner) — a runner as
+      # category-B infra, created through the Docker socket like the jump box.
+      GITEA__actions__ENABLED: "true"
+    volumes:
+      - giteadata:/data
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  registry:
+    image: registry:2
+    volumes:
+      - registrydata:/var/lib/registry
+    ports:
+      - "127.0.0.1:5000:5000"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/v2/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  giteadata:
+  registrydata:

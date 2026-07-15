@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ranking-canary
+  namespace: default
+  labels: { app: ranking-canary }
+spec:
+  strategy: { type: Recreate }
+  replicas: 1
+  selector:
+    matchLabels: { app: ranking, track: canary }
+  template:
+    metadata:
+      labels: { app: ranking, track: canary }
+    spec:
+      containers:
+        - name: ranking-canary
+          image: nginx:1.27-alpine  # canary pinned REL-7035
+          ports: [{ containerPort: 80 }]
+          readinessProbe:
+            httpGet: { path: "/", port: 80 }
+            initialDelaySeconds: 2
+            periodSeconds: 3
+            failureThreshold: 2
+          resources:
+            requests: { cpu: "25m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }

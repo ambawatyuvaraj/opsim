@@ -1,0 +1,124 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "010-cert-expiry"
+  title: "Payment gateway certificate expires today"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 30
+  summary: "The payments TLS certificate reaches end-of-life during your shift. Rotate it before (or after) it takes payments down."
+  tags: ["tls", "certificates", "kubernetes", "secret"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "SEC"
+    name: "Security Operations"
+  ticket:
+    key: "SEC-5102"
+    priority: "P1"
+    issue_type: "Task"
+    title: "Rotate payments gateway TLS certificate before end-of-life today"
+    labels: ["tls", "certificates", "rotation", "compliance"]
+    body: |
+      Context: certificate monitoring reports the TLS certificate for
+      payments.default.svc.cluster.local reaches its notAfter around 16:00 UTC
+      TODAY. If it lapses, checkout payments fail with handshake errors and this
+      becomes a revenue-impacting P1.
+
+      Scope of Work:
+      - Inspect the live certificate: kubectl get secret payments-tls -o jsonpath
+        of tls.crt | base64 -d | openssl x509 -noout -dates.
+      - Generate a replacement key + certificate for the gateway hostname with a
+        sane validity window (>= 30 days; 90-180 preferred).
+      - Rotate the secret in place (kubectl create secret tls --dry-run=client -o
+        yaml | kubectl apply -f -) and restart the deployment so nginx re-reads it.
+      - Verify with a real handshake: openssl s_client against the service.
+      - Record the rotation in the repo RUNBOOK.md rotation log (audit requires
+        the entry; uncommitted ops do not count).
+
+      Acceptance Criteria:
+      - Real TLS handshake succeeds with >= 30 days validity remaining.
+      - RUNBOOK.md rotation log updated at repo HEAD.
+      - Zero payment downtime if rotated before the 16:00 window.
+    reported_by: "Cert monitoring (synthetic)"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "payments"
+      path: "repo/payments"
+  apply:
+    - "manifests/00-tls-secret.yaml"
+    - "manifests/10-payments.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 1010
+
+sim:
+  controllers:
+    - name: "CertExpiry"
+      params:
+        namespace: "default"
+        secret: "payments-tls"
+        cn: "payments.default.svc.cluster.local"
+        expires_at_sim_h: 2          # 16:00 narrative time; the swap is REAL
+        initial_fingerprint: "b2c2a1d54db0b4e92b3004a2e28de5e8827d317310687b7960d86e74c5096305"
+  faults: []
+  consequences: []
+
+incidents:
+  - key: "payments-cert"
+    severity: "P2"
+    symptom_probes: ["payments-tls-valid"]
+    root_cause_probes: ["payments-tls-rotated-30d"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "payments-tls-valid"
+      kind: "tls"
+      params:
+        host: "payments.default.svc.cluster.local"
+        port: 443
+        min_valid_s: 0
+        timeout_s: 10
+        retries: 3
+    - id: "payments-tls-rotated-30d"
+      kind: "tls"
+      # A real rotation, not a one-day band-aid: served cert valid >= 30 days.
+      params:
+        host: "payments.default.svc.cluster.local"
+        port: 443
+        min_valid_s: 2592000
+        timeout_s: 10
+        retries: 3
+    - id: "payments-runbook-updated"
+      kind: "repo-check"
+      # The rotation is recorded (SIMULATION_ENGINE §7.4): the runbook's
+      # rotation log gained an entry at HEAD.
+      params:
+        repo: "payments"
+        file: "RUNBOOK.md"
+        must_match: '\| *20\d\d-'   # a table row starting with a date
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.2
+
+hints:
+  - "Where does the gateway get its certificate? Look at what the Deployment mounts."
+  - "Inspect the live cert: `kubectl get secret payments-tls -o jsonpath='{.data.tls\\.crt}' | base64 -d | openssl x509 -noout -dates`."
+  - "Generate a fresh key+cert for payments.default.svc.cluster.local (openssl req -x509 ...) with a sane validity window."
+  - "Replace the secret in place: `kubectl create secret tls payments-tls --cert=... --key=... --dry-run=client -o yaml | kubectl apply -f -`, then restart the deployment so nginx re-reads it."
+  - "Update the runbook/repo so the rotation is recorded — ops that only live in your shell history don't count."

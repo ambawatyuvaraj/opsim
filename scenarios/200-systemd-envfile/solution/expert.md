@@ -1,0 +1,1 @@
+Read journalctl FIRST — it names the missing EnvironmentFile precisely. Don't guess at the unit. Recreate the env file with the documented values, `systemctl enable --now`, and confirm with `curl 127.0.0.1:8080` AND `systemctl is-enabled` (survives reboot).

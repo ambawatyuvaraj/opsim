@@ -1,0 +1,113 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "043-missing-env"
+  title: "Invoice generator down after the config 'simplification'"
+  level: intern
+  roles: ["devops", "sre"]
+  estimated_minutes: 20
+  summary: "A cleanup removed 'redundant' env vars. One of them wasn't redundant."
+  tags: ["kubernetes", "configuration"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "OPS"
+    name: "Operations & Support"
+  ticket:
+    key: "OPS-4955"
+    priority: "P2"
+    issue_type: "Bug"
+    title: "Invoice generator crash-looping — refuses to start without region config"
+    labels: ["kubernetes", "configuration", "crashloopbackoff"]
+    body: |
+      Issue: Invoices stopped generating after change #7961 removed 'redundant' environment configuration from the Deployment.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=invoice — CrashLoopBackOff.
+      2. kubectl logs <pod> --previous — the app names exactly which setting it refuses to start without.
+      3. git log the repo's k8s/app.yaml: what did the cleanup delete?
+
+      Expected Behavior: pods start with the required region configured; 2/2 Ready; HTTP 200.
+
+      Immediate Remediation Required: Restore the required environment variable with a reviewed value; commit it with a comment marking it REQUIRED.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "invoice"
+      path: "repo/invoice"
+  apply:
+    - "manifests/app.yaml"
+
+  arrival:
+    at_sim_h: 0.03
+    healthy: ["solution/00-fixed.yaml"]
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2043
+
+sim:
+  controllers: []
+  faults:
+    - key: "043-missing-env-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "043-missing-env-incident"
+    severity: "P2"
+    symptom_probes: ["invoice-http-200", "invoice-ready"]
+    root_cause_probes: ["invoice-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "invoice-http-200"
+      kind: "http"
+      params:
+        url: "http://invoice.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "invoice-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "invoice"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "invoice-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "invoice"
+        file: "k8s/app.yaml"
+        must_match: "INVOICE_REGION"
+  weights:
+    mttr: 0.3
+    automation_quality: 0.25
+    infra_correctness: 0.2
+    availability: 0.15
+    error_budget_burn: 0.1
+
+hints:
+  - "The previous logs say precisely what's missing."
+  - "The README documents the boot contract. The cleanup broke it."
+  - "Restore the env var in the manifest — and mark it required so the next cleanup doesn't repeat this."

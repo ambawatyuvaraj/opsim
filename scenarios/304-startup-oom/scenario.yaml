@@ -1,0 +1,109 @@
+apiVersion: opsim.dev/v1
+kind: Scenario
+
+metadata:
+  id: "304-startup-oom"
+  title: "Thumbnails OOMKilled at boot, every single time"
+  level: junior
+  roles: ["devops", "sre"]
+  estimated_minutes: 25
+  summary: "Not a leak: the app legitimately needs more at boot than its limit allows. Kernel wins, always."
+  tags: ["oom", "capacity"]
+
+company:
+  name: "Acme Retail"
+  project:
+    key: "CAP"
+    name: "Capacity & Performance"
+  ticket:
+    key: "CAP-4958"
+    priority: "P1"
+    issue_type: "Bug"
+    title: "Thumbnails crash-loops — memory limit below the app's boot footprint"
+    labels: ["oomkilled", "limits", "sizing"]
+    body: |
+      Issue: Thumbnails crash-loops with OOMKilled on EVERY start — not after hours (that would be a leak) but within seconds. The image pipeline warms a ~48Mi decode buffer at boot by design; the container limit is 48Mi total.
+
+      Environment: Acme Retail primary cluster, namespace default.
+
+      Steps to Reproduce / Logs:
+      1. kubectl get pods -l app=thumbnails — CrashLoopBackOff, fast.
+      2. kubectl describe pod — Last State: OOMKilled. Instant, deterministic.
+      3. Read the app source in the repo: the boot allocation is documented and intentional.
+
+      Expected Behavior: limit sized for boot footprint + headroom; pods Ready; HTTP 200; zero OOM restarts.
+
+      Immediate Remediation Required: Size the limit from the documented footprint (interpreter + 48Mi buffer + headroom), roll out, commit with the sizing note.
+    reported_by: "Support"
+  comms: []
+
+infra:
+  cluster:
+    nodes: 1
+    k8s_version: "v1.30"
+  observability: [prometheus, grafana, loki]
+  images: []
+  repos:
+    - name: "thumbnails"
+      path: "repo/thumbnails"
+  apply:
+    - "manifests/00-app-cm.yaml"
+    - "manifests/10-app.yaml"
+
+time_model:
+  t0: "2025-11-14T14:00:00Z"
+  slow_during_incident: true
+  seed: 2304
+
+sim:
+  controllers: []
+  faults:
+    - key: "304-startup-oom-fault"
+      injector: "static-manifest"
+  consequences: []
+
+incidents:
+  - key: "304-startup-oom-incident"
+    severity: "P1"
+    symptom_probes: ["thumbnails-http-200", "thumbnails-ready"]
+    root_cause_probes: ["thumbnails-fix-in-repo"]
+    recurrence:
+      delay_sim: null
+
+evaluation:
+  probes:
+    - id: "thumbnails-http-200"
+      kind: "http"
+      params:
+        url: "http://thumbnails.default.svc.cluster.local/"
+        expect_status: 200
+        timeout_s: 4
+        retries: 3
+        in_cluster: true
+    - id: "thumbnails-ready"
+      kind: "k8s-resource"
+      params:
+        group: "apps"
+        version: "v1"
+        resource: "deployments"
+        name: "thumbnails"
+        namespace: "default"
+        assert: "status.readyReplicas == spec.replicas"
+        retries: 3
+        timeout_s: 8
+    - id: "thumbnails-fix-in-repo"
+      kind: "repo-check"
+      params:
+        repo: "thumbnails"
+        file: "k8s/app.yaml"
+        must_match: "memory: \"160Mi\""
+  weights:
+    availability: 0.4
+    mttr: 0.2
+    infra_correctness: 0.2
+    automation_quality: 0.2
+
+hints:
+  - "OOM instantly and deterministically = footprint problem, not leak."
+  - "The repo documents the boot buffer. Limits must clear it — interpreter included."
+  - "Distinguish this from 'Orders keep dying' (that one drifts). Different diseases, different cures."
