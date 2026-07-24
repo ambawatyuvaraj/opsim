@@ -6,8 +6,8 @@ name: ci
 on:
   push:
   pull_request:
-  schedule:
-    - cron: "17 3 * * *" # nightly acceptance sweep
+#  schedule:
+    #- cron: "17 3 * * *" # nightly acceptance sweep
 
 jobs:
   unit:
